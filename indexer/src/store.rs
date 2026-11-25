@@ -1,0 +1,258 @@
+//! SQLite storage. Every write is an upsert or `INSERT OR IGNORE` keyed on
+//! natural keys, so reruns and crashes never double count.
+
+use anyhow::Result;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{Row, SqlitePool};
+use std::str::FromStr;
+
+use crate::decode::DecodedTx;
+use crate::flint_api::{FillEvent, ListedPair};
+
+#[derive(Clone)]
+pub struct Store {
+    pub pool: SqlitePool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub newest_us: i64,
+    pub oldest_us: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct Coverage {
+    pub listed: i64,
+    pub decoded: i64,
+    pub pending: i64,
+    pub missing: i64,
+    pub failed: i64,
+    pub api_rows: i64,
+    pub fills: i64,
+    pub oldest_us: Option<i64>,
+    pub newest_us: Option<i64>,
+}
+
+impl Store {
+    pub async fn open(url: &str) -> Result<Self> {
+        let opts = SqliteConnectOptions::from_str(url)?
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePoolOptions::new().max_connections(4).connect_with(opts).await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    pub async fn upsert_pairs(&self, pairs: &[ListedPair]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for lp in pairs {
+            for spot in [&lp.base, &lp.quote].into_iter().flatten() {
+                let Some(id) = spot.id.as_ref().map(|i| i.id as i64) else { continue };
+                sqlx::query(
+                    "INSERT INTO spots (id, name, mint, decimals) VALUES (?, ?, ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET name = excluded.name, mint = excluded.mint, decimals = excluded.decimals",
+                )
+                .bind(id)
+                .bind(&spot.name)
+                .bind(&spot.mint)
+                .bind(spot.decimals as i64)
+                .execute(&mut *tx)
+                .await?;
+            }
+            let Some(pair) = &lp.pair else { continue };
+            sqlx::query(
+                "INSERT INTO pairs (base_id, quote_id, label, fee_hbps) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(base_id, quote_id) DO UPDATE SET label = excluded.label, fee_hbps = excluded.fee_hbps",
+            )
+            .bind(pair.base_id.unwrap_or(0) as i64)
+            .bind(pair.quote_id.unwrap_or(0) as i64)
+            .bind(&pair.label)
+            .bind(lp.fee_hbps as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn cursor(&self, pair: &str) -> Result<Option<Cursor>> {
+        let row = sqlx::query("SELECT newest_us, oldest_us FROM list_cursors WHERE pair = ?")
+            .bind(pair)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| Cursor { newest_us: r.get(0), oldest_us: r.get(1) }))
+    }
+
+    /// Store one page of listed fills and widen the pair's cursor to cover it, atomically.
+    pub async fn enqueue_page(&self, pair: &str, fills: &[FillEvent]) -> Result<usize> {
+        if fills.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut added = 0;
+        let mut row_index: std::collections::HashMap<&str, i64> = Default::default();
+        for f in fills {
+            let ts = f.ts_micros() as i64;
+            let r = sqlx::query("INSERT OR IGNORE INTO fill_queue (signature, pair, ts_us, slot) VALUES (?, ?, ?, ?)")
+                .bind(&f.signature)
+                .bind(pair)
+                .bind(ts)
+                .bind(f.slot as i64)
+                .execute(&mut *tx)
+                .await?;
+            added += r.rows_affected() as usize;
+            let idx = row_index.entry(f.signature.as_str()).or_insert(0);
+            sqlx::query(
+                "INSERT OR IGNORE INTO api_fills (signature, row_index, pair, taker_side, price, size, ts_us)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&f.signature)
+            .bind(*idx)
+            .bind(pair)
+            .bind(f.side as i64)
+            .bind(f.price.as_ref().map(|d| d.value.as_str()).unwrap_or(""))
+            .bind(f.size.as_ref().map(|d| d.value.as_str()).unwrap_or(""))
+            .bind(ts)
+            .execute(&mut *tx)
+            .await?;
+            *idx += 1;
+        }
+        let newest = fills.iter().map(|f| f.ts_micros() as i64).max().unwrap();
+        let oldest = fills.iter().map(|f| f.ts_micros() as i64).min().unwrap();
+        sqlx::query(
+            "INSERT INTO list_cursors (pair, newest_us, oldest_us) VALUES (?, ?, ?)
+             ON CONFLICT(pair) DO UPDATE SET
+                newest_us = max(newest_us, excluded.newest_us),
+                oldest_us = min(oldest_us, excluded.oldest_us)",
+        )
+        .bind(pair)
+        .bind(newest)
+        .bind(oldest)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(added)
+    }
+
+    pub async fn pending(&self, limit: i64, max_attempts: i64) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT signature FROM fill_queue WHERE status = 'pending' AND attempts < ? ORDER BY ts_us DESC LIMIT ?",
+        )
+        .bind(max_attempts)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.get(0)).collect())
+    }
+
+    /// Save a decoded transaction and mark it done in one database transaction.
+    pub async fn save_decoded(&self, d: &DecodedTx, raw_json: Option<&str>) -> Result<usize> {
+        let mut tx = self.pool.begin().await?;
+        let mut inserted = 0;
+        for f in &d.fills {
+            let r = sqlx::query(
+                "INSERT OR IGNORE INTO fills
+                 (signature, event_index, slot, block_time, maker_id, base_spot, quote_spot, maker_side, base_atoms, quote_atoms, trade_idx)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&d.signature)
+            .bind(f.event_index as i64)
+            .bind(d.slot as i64)
+            .bind(d.block_time)
+            .bind(f.maker_id as i64)
+            .bind(f.base_spot() as i64)
+            .bind(crate::decode::QUOTE_SPOT as i64)
+            .bind(f.maker_side() as i64)
+            .bind(f.base_atoms as i64)
+            .bind(f.quote_atoms as i64)
+            .bind(f.trade_idx as i64)
+            .execute(&mut *tx)
+            .await?;
+            inserted += r.rows_affected() as usize;
+        }
+        for (i, s) in d.swaps.iter().enumerate() {
+            sqlx::query(
+                "INSERT OR IGNORE INTO swaps
+                 (signature, swap_index, fee_payer, taker_buy_spot, taker_sell_spot, taker_buy_atoms, taker_sell_atoms, fee_atoms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&d.signature)
+            .bind(i as i64)
+            .bind(&d.fee_payer)
+            .bind(s.taker_buy_spot as i64)
+            .bind(s.taker_sell_spot as i64)
+            .bind(s.taker_buy_atoms as i64)
+            .bind(s.taker_sell_atoms as i64)
+            .bind(s.fee_atoms as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(raw) = raw_json {
+            sqlx::query("INSERT OR IGNORE INTO raw_txs (signature, json) VALUES (?, ?)")
+                .bind(&d.signature)
+                .bind(raw)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("UPDATE fill_queue SET status = 'decoded', attempts = attempts + 1, last_error = NULL WHERE signature = ?")
+            .bind(&d.signature)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
+    pub async fn mark(&self, signature: &str, status: &str, error: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE fill_queue SET status = ?, attempts = attempts + 1, last_error = ? WHERE signature = ?")
+            .bind(status)
+            .bind(error)
+            .bind(signature)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Record a retryable error without giving up on the signature.
+    pub async fn bump_attempt(&self, signature: &str, error: &str) -> Result<()> {
+        sqlx::query("UPDATE fill_queue SET attempts = attempts + 1, last_error = ? WHERE signature = ?")
+            .bind(error)
+            .bind(signature)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn coverage(&self) -> Result<Coverage> {
+        let r = sqlx::query(
+            "SELECT count(*),
+                    sum(status = 'decoded'), sum(status = 'pending'), sum(status = 'missing'), sum(status = 'failed'),
+                    min(ts_us), max(ts_us)
+             FROM fill_queue",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let api_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM api_fills").fetch_one(&self.pool).await?;
+        let fills: i64 = sqlx::query_scalar("SELECT count(*) FROM fills").fetch_one(&self.pool).await?;
+        Ok(Coverage {
+            listed: r.get(0),
+            decoded: r.get::<Option<i64>, _>(1).unwrap_or(0),
+            pending: r.get::<Option<i64>, _>(2).unwrap_or(0),
+            missing: r.get::<Option<i64>, _>(3).unwrap_or(0),
+            failed: r.get::<Option<i64>, _>(4).unwrap_or(0),
+            api_rows,
+            fills,
+            oldest_us: r.get(5),
+            newest_us: r.get(6),
+        })
+    }
+
+    /// (maker_id, fills, notional in quote atoms) per maker.
+    pub async fn maker_summary(&self) -> Result<Vec<(i64, i64, i64)>> {
+        let rows = sqlx::query(
+            "SELECT maker_id, count(*), sum(quote_atoms) FROM fills GROUP BY maker_id ORDER BY sum(quote_atoms) DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
+    }
+}

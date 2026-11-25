@@ -1,0 +1,101 @@
+//! Solana JSON RPC with global pacing and bounded retries.
+
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
+use tokio::time::{sleep, Instant};
+
+use crate::decode::{parse_rpc_json, RpcTransaction};
+
+pub const PUBLIC_MAINNET_RPC: &str = "https://api.mainnet-beta.solana.com";
+
+pub struct Rpc {
+    http: reqwest::Client,
+    url: String,
+    min_gap: Duration,
+    last: Mutex<Instant>,
+    max_retries: u32,
+}
+
+impl Rpc {
+    /// `rps` is the request rate shared by every caller of this client.
+    pub fn new(url: impl Into<String>, rps: f64) -> Self {
+        Self {
+            http: reqwest::Client::builder()
+                .user_agent("flint-markouts/0.1")
+                .timeout(Duration::from_secs(30))
+                .build()
+                .expect("http client"),
+            url: url.into(),
+            min_gap: Duration::from_secs_f64(1.0 / rps.max(0.1)),
+            last: Mutex::new(Instant::now() - Duration::from_secs(10)),
+            max_retries: 6,
+        }
+    }
+
+    async fn pace(&self) {
+        let mut last = self.last.lock().await;
+        let next = *last + self.min_gap;
+        let now = Instant::now();
+        if next > now {
+            sleep(next - now).await;
+        }
+        *last = Instant::now();
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let mut attempt = 0;
+        loop {
+            self.pace().await;
+            let res = self.http.post(&self.url).json(&body).send().await;
+            let retry_after = match res {
+                Ok(r) if r.status().as_u16() == 429 || r.status().is_server_error() => {
+                    let wait = r
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .map(Duration::from_secs);
+                    tracing::warn!(status = %r.status(), method, attempt, "rpc throttled");
+                    wait
+                }
+                Ok(r) => {
+                    let v: Value = r.json().await.context("rpc json")?;
+                    if let Some(err) = v.get("error") {
+                        bail!("{method}: {err}");
+                    }
+                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, method, attempt, "rpc request failed");
+                    None
+                }
+            };
+            attempt += 1;
+            if attempt > self.max_retries {
+                bail!("{method}: gave up after {attempt} attempts");
+            }
+            let backoff = retry_after.unwrap_or(Duration::from_millis(500 * 2u64.pow(attempt.min(6))));
+            sleep(backoff).await;
+        }
+    }
+
+    /// Returns `None` when the node no longer has the transaction.
+    pub async fn get_transaction(&self, signature: &str) -> Result<Option<(RpcTransaction, String)>> {
+        let result = self
+            .call(
+                "getTransaction",
+                json!([signature, {"encoding": "json", "maxSupportedTransactionVersion": 1, "commitment": "finalized"}]),
+            )
+            .await?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let raw = result.to_string();
+        let tx = parse_rpc_json(&raw).context("parse transaction")?;
+        Ok(Some((tx, raw)))
+    }
+}
