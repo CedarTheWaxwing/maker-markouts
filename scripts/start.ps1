@@ -1,5 +1,5 @@
 # Run the demo locally: builds the API and page (only what changed), then serves
-
+# from one process at http://127.0.0.1:8080 using the committed snapshot.
 #
 # Usage (from the repo root):
 #   .\scripts\start.ps1
