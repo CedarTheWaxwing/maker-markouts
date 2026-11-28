@@ -274,3 +274,14 @@ Newest at the bottom. One entry per working session: what was done, what was lea
 * Sticky navigation: on desktop the sidebar (maker list, lookup, live) stays pinned while scrolling; at every width a slim bar pins to the top once the big maker title scrolls away, showing the maker, its markout at the fill and at 1m, and a Top link. The bar is a zero height sticky element with an overlay, so showing it never moves the page.
 * Cut wordy copy: masthead, maker list hint, unpriced summary, empty curve and chart states (dropped the extra note), curve caption, price chart note, PnL note, n/a note, coverage footer, live feed status, wallet lookup miss. Empty states and the summary still reserve the same height as the real content.
 
+### 2026-11-28 (local demo)
+
+* Decided not to host: the deliverable is the repo, a recorded video and the DM. No push yet; commits stay local.
+* Committed days 3 to 6 (`f3467dc`). Tracked the trimmed 12 MB snapshot (`data/flint.db`) so a fresh clone runs without a backfill; `.claude/` and `.cursor/` stay untracked.
+* Added `scripts/start.ps1` and `scripts/start.sh`: build the release API and the page (incrementally), then serve both on port 8080 from the snapshot. Removed `run-local-prod.ps1` and Vite's template `web/README.md`.
+* Rewrote `README.md` for local use: screenshot, the maker 9 finding, one command run, how it works, working on it, known limits. Cloud Run kept as an optional note.
+* Fresh clone test (clone into a scratch folder, empty build folder, run `start.ps1`) found two real bugs, both fixed and retested:
+  * Windows checkouts converted migrations to CRLF, which changed their checksums, so `flint-api` refused the snapshot ("migration 1 was previously applied but has been modified"). Added `.gitattributes` forcing LF repo wide.
+  * The start scripts only built when no binary existed, and cargo didn't track migration files, so a stale binary could carry old checksums. Scripts now always build incrementally, and `indexer/build.rs` reruns on migration changes.
+* Final clone test: release build plus page build, server up, page 200, makers load, the clone's snapshot unchanged after running. Screenshot for the README taken with headless Edge from that clone (`docs/screenshot.png`).
+

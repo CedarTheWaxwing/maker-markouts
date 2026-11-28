@@ -4,7 +4,7 @@ Where the price went after each Flint Spot market maker's fills: a markout curve
 
 Built as a portfolio piece for the Flint Labs full stack engineer role. **Not affiliated with Flint Labs.**
 
-![Maker 9's markout curve and price chart](docs/screenshot.jpg)
+![Maker 9's markout curve and price chart](docs/screenshot.png)
 
 ## What it found
 
