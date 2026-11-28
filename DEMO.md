@@ -1,6 +1,6 @@
 # Demo video (60 to 90 seconds)
 
-Record against the public Cloud Run URL (or local `flint-api` with `WEB_DIST` set). Phone width optional as a 5 second cut at the end.
+Record against the local app: run `scripts\start.ps1`, then open http://127.0.0.1:8080. Phone width optional as a 5 second cut at the end.
 
 ## Setup before recording
 
@@ -21,9 +21,9 @@ Record against the public Cloud Run URL (or local `flint-api` with `WEB_DIST` se
 | 0:50 | Fills table, open one Solscan link | "Every fill links out on chain. Short horizons show n/a when Binance has no fresh trade." |
 | 1:00 | Paste wallet → maker 5 | "Wallet lookup resolves admin and quoting keys to a maker ID." |
 | 1:10 | Coverage line (and live feed if on) | "Coverage states how many fills were decoded and which pairs have a price source." |
-| 1:20 | End on curve or leaderboard | "Rust indexer and API, React front end, one public URL." |
+| 1:20 | End on curve or leaderboard | "Rust indexer and API, React front end, runs locally with one command." |
 
-Trim to land between 60 and 90 seconds. Export 1080p; drop the file next to the README or link it from the DM later.
+Trim to land between 60 and 90 seconds. Export 1080p and link it from the DM.
 
 ## Recording tips
 
