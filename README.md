@@ -8,7 +8,7 @@ Built as a portfolio piece for the Flint Labs full stack engineer role. **Not af
 
 ## What it found
 
-Over 7 days of ORCA/USDC (nearly 4,000 fills), maker 9 earns spread: **+6.2 bps** at the fill and **+5.3 bps** a minute later, notional weighted. The plain average per fill is far higher (+11.7 and +24.0 bps), so its small fills do well and its large fills do noticeably worse. Maker 5 on WSOL/USDC sits at about **−2 bps** at every horizon, which looks like a steady pricing offset rather than adverse selection.
+Over 7 days of ORCA/USDC (nearly 4,000 fills), maker 9 earns spread: **+6.2 bps** at the fill and **+5.3 bps** a minute later, notional weighted. The plain average per fill is far higher (+11.7 and +24.0 bps), so its small fills do well and its large fills do noticeably worse. Split by size, fills under $100 earn about +7 to +9 bps at the fill and +23 to +34 bps a minute later, while fills of $100 to $1k start at +7.5 bps and fall to about zero within 30 seconds: larger takers tend to know where the price is going. Maker 5 on WSOL/USDC sits at about **−2 bps** at every horizon, which looks like a steady pricing offset rather than adverse selection.
 
 ## Run it
 
@@ -28,6 +28,7 @@ The first run builds the API and the page (a few minutes), then serves both at h
 
 * Maker list with each maker's markout at 1 minute, plus lookup by wallet (admin, withdraw authority or quoting key)
 * Markout curve at 0, 1s, 5s, 30s, 1m and 5m: notional weighted, with the plain average for comparison
+* The same markouts split by fill size (under $10 to $1k and up); figures resting on fewer than 30 fills are greyed
 * Fills on the reference price, PnL and inventory per pair, and the latest fills with Solscan links
 * Coverage line stating how much was decoded and what is priced
 

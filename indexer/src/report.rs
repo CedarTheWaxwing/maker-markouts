@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::markouts::{aggregate, markout_bps, Fill, HorizonStat};
+use crate::markouts::{aggregate, combine, markout_bps, size_bucket, Fill, HorizonStat, SIZE_BUCKETS};
 use crate::prices::{PriceSource, Reference, Series};
 use crate::store::{FillRow, Store};
 
@@ -37,6 +37,20 @@ pub struct MakerReport {
     pub pairs: Vec<PairReport>,
     /// Notional weighted across priced pairs.
     pub overall: Vec<HorizonStat>,
+    /// The same markouts split by fill size, across priced pairs.
+    pub by_size: Vec<SizeReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SizeReport {
+    pub label: String,
+    /// Notional bounds in USDC: `min_usd <= notional < max_usd`.
+    pub min_usd: f64,
+    pub max_usd: Option<f64>,
+    /// Priced fills in this bucket.
+    pub fills: usize,
+    pub notional: f64,
+    pub stats: Vec<HorizonStat>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,8 +112,9 @@ pub async fn maker_report(
 
     let mut pairs = Vec::new();
     let mut priced_fills = 0;
-    // Per horizon: (weighted sum, notional, plain sum, fills, skipped).
-    let mut acc: BTreeMap<i64, (f64, f64, f64, usize, usize)> = BTreeMap::new();
+    let mut pair_stats: Vec<Vec<HorizonStat>> = Vec::new();
+    // Per size bucket: per pair stats, priced fill count, notional.
+    let mut size_parts: Vec<(Vec<Vec<HorizonStat>>, usize, f64)> = vec![(Vec::new(), 0, 0.0); SIZE_BUCKETS.len()];
     for (label, rows) in group_by_pair(rows) {
         let first = rows.first().unwrap().block_time;
         let last = rows.last().unwrap().block_time;
@@ -108,18 +123,20 @@ pub async fn maker_report(
             Some((r, src)) => {
                 priced_fills += rows.len();
                 let fills: Vec<Fill> = rows.iter().map(to_fill).collect();
+                for (b, part) in size_parts.iter_mut().enumerate() {
+                    let in_bucket: Vec<Fill> = fills.iter().filter(|f| size_bucket(f.notional) == b).cloned().collect();
+                    if in_bucket.is_empty() {
+                        continue;
+                    }
+                    part.1 += in_bucket.len();
+                    part.2 += in_bucket.iter().map(|f| f.notional).sum::<f64>();
+                    part.0.push(aggregate(&in_bucket, horizons, max_age_s, |t| r.at(t)));
+                }
                 (aggregate(&fills, horizons, max_age_s, |t| r.at(t)), Some(src.clone()))
             }
             None => (Vec::new(), None),
         };
-        for s in &stats {
-            let e = acc.entry(s.horizon_s).or_default();
-            e.0 += s.bps.unwrap_or(0.0) * s.notional;
-            e.1 += s.notional;
-            e.2 += s.mean_bps.unwrap_or(0.0) * s.fills as f64;
-            e.3 += s.fills;
-            e.4 += s.skipped;
-        }
+        pair_stats.push(stats.clone());
         pairs.push(PairReport {
             fills: rows.len(),
             notional: rows.iter().map(FillRow::notional).sum(),
@@ -131,18 +148,17 @@ pub async fn maker_report(
         });
     }
     pairs.sort_by(|a, b| b.notional.total_cmp(&a.notional));
-    let overall = horizons
+    let overall = combine(&pair_stats, horizons);
+    let by_size = SIZE_BUCKETS
         .iter()
-        .map(|h| {
-            let (wsum, wtot, sum, n, skipped) = acc.get(h).copied().unwrap_or_default();
-            HorizonStat {
-                horizon_s: *h,
-                bps: (wtot > 0.0).then(|| wsum / wtot),
-                mean_bps: (n > 0).then(|| sum / n as f64),
-                fills: n,
-                notional: wtot,
-                skipped,
-            }
+        .zip(size_parts)
+        .map(|((lo, hi, label), (parts, n, notional))| SizeReport {
+            label: label.to_string(),
+            min_usd: *lo,
+            max_usd: *hi,
+            fills: n,
+            notional,
+            stats: combine(&parts, horizons),
         })
         .collect();
     Ok(MakerReport {
@@ -156,6 +172,7 @@ pub async fn maker_report(
         last_ts,
         pairs,
         overall,
+        by_size,
     })
 }
 

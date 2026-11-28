@@ -79,9 +79,72 @@ where
         .collect()
 }
 
+/// Fill size buckets by notional in USDC: (lower bound inclusive, upper bound exclusive, label).
+pub const SIZE_BUCKETS: &[(f64, Option<f64>, &str)] = &[
+    (0.0, Some(10.0), "Under $10"),
+    (10.0, Some(100.0), "$10 to $100"),
+    (100.0, Some(1_000.0), "$100 to $1k"),
+    (1_000.0, None, "$1k and up"),
+];
+
+/// Index into `SIZE_BUCKETS` for a fill's notional.
+pub fn size_bucket(notional: f64) -> usize {
+    SIZE_BUCKETS
+        .iter()
+        .position(|(lo, hi, _)| notional >= *lo && hi.is_none_or(|h| notional < h))
+        .unwrap_or(0)
+}
+
+/// Combine per pair stats for the same horizons into one notional weighted
+/// set. The plain mean is weighted by fill count.
+pub fn combine(parts: &[Vec<HorizonStat>], horizons: &[i64]) -> Vec<HorizonStat> {
+    horizons
+        .iter()
+        .map(|&h| {
+            let (mut wsum, mut wtot, mut sum, mut n, mut skipped) = (0.0, 0.0, 0.0, 0usize, 0usize);
+            for s in parts.iter().flatten().filter(|s| s.horizon_s == h) {
+                wsum += s.bps.unwrap_or(0.0) * s.notional;
+                wtot += s.notional;
+                sum += s.mean_bps.unwrap_or(0.0) * s.fills as f64;
+                n += s.fills;
+                skipped += s.skipped;
+            }
+            HorizonStat {
+                horizon_s: h,
+                bps: (wtot > 0.0).then(|| wsum / wtot),
+                mean_bps: (n > 0).then(|| sum / n as f64),
+                fills: n,
+                notional: wtot,
+                skipped,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_buckets_split_at_bounds() {
+        assert_eq!(size_bucket(0.004), 0);
+        assert_eq!(size_bucket(9.99), 0);
+        assert_eq!(size_bucket(10.0), 1);
+        assert_eq!(size_bucket(999.99), 2);
+        assert_eq!(size_bucket(1_000.0), 3);
+        assert_eq!(size_bucket(250_000.0), 3);
+    }
+
+    #[test]
+    fn combine_weights_by_notional_and_fill_count() {
+        let a = vec![HorizonStat { horizon_s: 0, bps: Some(10.0), mean_bps: Some(20.0), fills: 1, notional: 300.0, skipped: 0 }];
+        let b = vec![HorizonStat { horizon_s: 0, bps: Some(-10.0), mean_bps: Some(0.0), fills: 3, notional: 100.0, skipped: 2 }];
+        let c = combine(&[a, b], &[0]);
+        assert!(close(c[0].bps.unwrap(), (10.0 * 300.0 - 10.0 * 100.0) / 400.0));
+        assert!(close(c[0].mean_bps.unwrap(), 20.0 / 4.0));
+        assert_eq!((c[0].fills, c[0].skipped), (4, 2));
+        assert_eq!(combine(&[], &[0])[0].bps, None);
+    }
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9

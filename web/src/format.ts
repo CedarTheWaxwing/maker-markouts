@@ -49,6 +49,9 @@ export function price(v: number): string {
   return v.toPrecision(4)
 }
 
+/** Figures resting on fewer fills than this are shown muted. */
+export const MIN_FILLS = 30
+
 export function tone(v: number | null | undefined, epsilon = 0.005): 'good' | 'bad' | 'flat' {
   if (v === null || v === undefined || Math.abs(v) < epsilon) return 'flat'
   return v > 0 ? 'good' : 'bad'

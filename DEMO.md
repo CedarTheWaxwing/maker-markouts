@@ -15,6 +15,7 @@ Record against the public Cloud Run URL (or local `flint-api` with `WEB_DIST` se
 | --- | --- | --- |
 | 0:00 | Masthead + makerboard | "This grades Flint Spot market makers by markout: where price went after each fill. Public Solana data, not affiliated with Flint." |
 | 0:12 | Select maker 9, markout curve | "Maker 9 on ORCA. Notional weighted markout across horizons; the dashed line is the plain average so you can see small fills looking better than large ones." |
+| 0:22 | By fill size table | "Split by size: small fills keep earning, $100 to $1k fills give it all back within 30 seconds." |
 | 0:28 | Price chart, hover a few fills | "Same fills on the Binance reference price. Blue where the maker bought, red where it sold." |
 | 0:40 | PnL table + inventory chart | "Average cost PnL per pair and inventory over the window." |
 | 0:50 | Fills table, open one Solscan link | "Every fill links out on chain. Short horizons show n/a when Binance has no fresh trade." |

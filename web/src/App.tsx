@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Coverage, type FillsResponse, type MakerReport, type MakerRow } from './api'
-import { bps, count, dateRange, fillTime, horizonLabel, price, tone, usd } from './format'
+import { api, type Coverage, type FillsResponse, type HorizonStat, type MakerReport, type MakerRow } from './api'
+import { bps, count, dateRange, fillTime, horizonLabel, MIN_FILLS, price, tone, usd } from './format'
 import { LiveFeed } from './LiveFeed'
 import { MarkoutCurve } from './MarkoutCurve'
 import { PnlSection } from './PnlSection'
@@ -206,6 +206,8 @@ function MakerView({ id, theme }: { id: number; theme: Theme }) {
         </section>
       )}
 
+      <SizeTable report={report} />
+
       <section className="block">
         <h3>By pair</h3>
         {priced.length > 0 && (
@@ -235,9 +237,7 @@ function MakerView({ id, theme }: { id: number; theme: Theme }) {
                     <td className="num">{count(p.fills)}</td>
                     <td className="num">{usd(p.notional)}</td>
                     {p.stats.map((s) => (
-                      <td className={`num ${tone(s.bps)}`} key={s.horizon_s}>
-                        {bps(s.bps)}
-                      </td>
+                      <StatCell key={s.horizon_s} s={s} />
                     ))}
                     <td className="source">{p.source?.replace('binance:', 'Binance ')}</td>
                   </tr>
@@ -381,6 +381,59 @@ function StickyMakerBar({
         </a>
       </div>
     </div>
+  )
+}
+
+/** One markout cell; muted when it rests on too few fills to mean much. */
+function StatCell({ s }: { s: HorizonStat }) {
+  const thin = s.bps !== null && s.fills < MIN_FILLS
+  return (
+    <td
+      className={`num ${thin ? 'thin' : tone(s.bps)}`}
+      title={thin ? `Only ${count(s.fills)} ${s.fills === 1 ? 'fill' : 'fills'}` : undefined}
+    >
+      {bps(s.bps)}
+    </td>
+  )
+}
+
+/** Markouts split by fill size: shows whether bigger fills fare worse. */
+function SizeTable({ report }: { report: MakerReport }) {
+  const rows = report.by_size.filter((b) => b.fills > 0)
+  if (rows.length === 0) return null
+  return (
+    <section className="block">
+      <h3>By fill size</h3>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Fill size</th>
+              <th scope="col" className="num">Fills</th>
+              <th scope="col" className="num">Notional</th>
+              {report.horizons.map((h) => (
+                <th scope="col" className="num" key={h}>
+                  {horizonLabel(h)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((b) => (
+              <tr key={b.label}>
+                <th scope="row">{b.label}</th>
+                <td className="num">{count(b.fills)}</td>
+                <td className="num">{usd(b.notional)}</td>
+                {b.stats.map((s) => (
+                  <StatCell key={s.horizon_s} s={s} />
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="note">Notional weighted, priced pairs only. Grey: fewer than {MIN_FILLS} fills.</p>
+    </section>
   )
 }
 

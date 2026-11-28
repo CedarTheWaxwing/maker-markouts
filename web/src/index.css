@@ -876,3 +876,9 @@ thead th {
   min-height: 3em;
 }
 
+/* Figures resting on too few fills to mean much. */
+td.thin {
+  color: var(--muted);
+  opacity: 0.6;
+}
+

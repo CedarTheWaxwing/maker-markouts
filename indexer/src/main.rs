@@ -313,6 +313,9 @@ async fn markouts(store: &Store, maker: Option<i64>, pair: Option<&str>, horizon
     if r.pairs.len() > 1 {
         print_stats(&format!("overall ({} of {} fills priced, notional weighted)", r.priced_fills, r.fills), &r.overall);
     }
+    for b in r.by_size.iter().filter(|b| b.fills > 0) {
+        print_stats(&format!("size {}  ({} priced fills, ${:.0})", b.label, b.fills, b.notional), &b.stats);
+    }
     Ok(())
 }
 

@@ -42,6 +42,16 @@ export type MakerReport = {
   last_ts: number | null
   pairs: PairReport[]
   overall: HorizonStat[]
+  by_size: SizeReport[]
+}
+
+export type SizeReport = {
+  label: string
+  min_usd: number
+  max_usd: number | null
+  fills: number
+  notional: number
+  stats: HorizonStat[]
 }
 
 export type FillView = {
