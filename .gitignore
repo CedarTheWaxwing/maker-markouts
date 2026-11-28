@@ -1,8 +1,16 @@
 target/
-data/
-*.db
-*.db-shm
-*.db-wal
 node_modules/
 dist/
 .env
+
+# Local tooling with machine specific paths.
+.claude/
+.cursor/
+
+# Databases are local, except the trimmed demo snapshot (about 12 MB, no raw
+# transactions) that lets a fresh clone run without a multi hour backfill.
+*.db
+*.db-shm
+*.db-wal
+data/*
+!data/flint.db

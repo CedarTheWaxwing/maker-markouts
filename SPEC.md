@@ -13,7 +13,7 @@ Not affiliated with Flint Labs.
 | Shape | One page, backed by a Rust indexer and API |
 | Budget | $0, free tiers only |
 | Target | About 6 working days from day 1 |
-| Status | Day 2 done: Rust indexer decodes real fills, 100% coverage on WSOL/USDC, reruns idempotent. Prices and markouts next. |
+| Status | Day 6 nearly done: README, DEMO shot list, Dockerfile and Cloud Run scripts ready and checked; gcloud installed. Left: sign in to gcloud and deploy, record the video, write the DM. |
 
 ## 2. Scope
 
@@ -32,7 +32,18 @@ Not affiliated with Flint Labs.
 
 **Out (v1):** logins, trading or signing, Flint Perps, Flint branding, on chain programs, pairs without a free price source (tokenized stocks such as QQQX, XNVDA).
 
-**Pairs for v1:** WSOL/USDC first, then ORCA, WIF, BOME, RENDER, ME, POPCAT against USDC (confirm each has a Binance market on day 3).
+**Pairs for v1:** ORCA/USDC (main demo pair) and WSOL/USDC, then WIF, BOME, RENDER, PUMP against USDC.
+
+| Flint pair | Binance source | Binance trades per 24h (2026-11-24) |
+| --- | --- | --- |
+| WSOL/USDC | SOLUSDC | 140k |
+| ORCA/USDC | ORCAUSDT / USDCUSDT | 9k (about one every 9s, so short horizons are coarse) |
+| WIF/USDC | WIFUSDT / USDCUSDT | 15k |
+| BOME/USDC | BOMEUSDT / USDCUSDT | 16k |
+| RENDER/USDC | RENDERUSDT / USDCUSDT | 19k |
+| PUMP/USDC | PUMPUSDT / USDCUSDT | 78k |
+
+Not priced: POPCAT and SKR (no Binance market), ME (Binance USDC and USDT markets disagree, 0.057 against 0.036), stablecoin pairs, tokenized stocks.
 
 Fills in the 24h to 2026-11-24, by pair (Flint API): USD1/USDC 1000+, USDT/USDC 979, SKR 813, QQQX 802, ORCA 442, EURC 269, PYUSD 226, BOME 148, WIF 125, RENDER 102, ME 93, POPCAT 91, USDE 86, WSOL 61. 30 of 231 pairs traded. Most volume is stablecoins and pairs without a free price source, so v1 covers a minority of fills; the coverage line must say that.
 
@@ -45,7 +56,11 @@ For a maker fill at price `p`, notional `n`, maker side `s` (+1 bought, minus 1 
 * Aggregate: notional weighted mean per horizon, with fill count shown
 * Horizons configurable, default `[0, 1, 5, 30, 60, 300]` seconds
 * Every markout row records its price source
-* `m(t)` is the last Binance trade at or before second `t` (not a true mid; say so in the README)
+* `m(t)` is the last Binance trade in the latest second at or before `t` (not a true mid; say so in the README)
+* USDT markets are converted to USDC: `m(t) = PAIRUSDT(t) / USDCUSDT(t)`. USDT traded about 12 bps above USDC on 2026-11-24, which would otherwise shift every markout.
+* A reference price older than `max_age` (default 60s) at lookup time is not used; the fill is counted as skipped for that horizon.
+* Fill time is the block time (1 second resolution).
+* Fill price is `quote / base` from atoms and spot decimals.
 
 ## 4. Flint on chain format (verified 2026-11-24)
 
@@ -79,9 +94,9 @@ For a maker fill at price `p`, notional `n`, maker side `s` (+1 bought, minus 1 
 | Flint API client | Rust, `reqwest` with gRPC web framing, `prost` messages written by hand (no `protoc`) | Done |
 | Storage | SQLite via `sqlx` for now; Postgres (Neon or Supabase free tier) at deploy | SQLite done |
 | Price reference | Binance aggTrades, bucketed per second | Chosen |
-| API | Rust, `axum` | Not started |
-| Frontend | React, TypeScript, Vite, `lightweight-charts`, `@solana/wallet-adapter` | Not started |
-| Deploy | Docker on Cloud Run | Not started |
+| API | Rust, `axum` (`indexer/src/bin/flint-api.rs`), 60s in memory cache | Done |
+| Frontend | React, TypeScript, Vite (`web/`); markout curve is hand drawn SVG; price and PnL charts use `lightweight-charts` 5; wallet connect uses the injected `window.solana` provider (no adapter library) | Done |
+| Deploy | Docker on Cloud Run (baked SQLite snapshot) | Dockerfile + scripts ready; awaiting gcloud |
 
 ## 7. Data model (draft)
 
@@ -94,13 +109,22 @@ For a maker fill at price `p`, notional `n`, maker side `s` (+1 bought, minus 1 
 
 ## 8. API (draft)
 
-* `GET /makers` (list with headline stats, leaderboard)
-* `GET /makers/:id/fills`
-* `GET /makers/:id/markouts?horizons=0,1,5,30,60,300`
-* `GET /makers/:id/pnl`
-* `GET /coverage`
-* `GET /lookup/:wallet` (wallet to maker ID)
-* `GET /live` (WebSocket or SSE, live mode only)
+Built (day 4):
+
+* `GET /api/health`
+* `GET /api/makers` (leaderboard: fills, notional, pairs, markout per default horizon)
+* `GET /api/makers/{id}/markouts?horizons=0,1,5,30,60,300&max_age=60&pair=ORCA/USDC` (per pair and overall)
+* `GET /api/makers/{id}/fills?limit=100&pair=` (latest fills with per fill markouts; max 1000)
+* `GET /api/coverage` (indexing counts, fills per pair, price source per pair)
+* Serves the built web app at `/` when `WEB_DIST` is set.
+* Bad input returns 400 with a JSON error; horizons limited to 12 values, 0 to 3600s.
+
+Built (day 5):
+
+* `GET /api/makers/{id}/pnl` (per pair: inventory, average cost, realized, open position, total, thinned series)
+* `GET /api/makers/{id}/chart?pair=` (reference price samples plus up to 3,000 fills)
+* `GET /api/lookup/{wallet}` (makers where the wallet is admin, withdraw authority, quoting key or the maker account)
+* `GET /api/live` (server sent events, only when started with `LIVE=1`; sends an `open` event at once so proxies don't hold the stream)
 
 ## 9. Milestones
 
@@ -108,10 +132,10 @@ For a maker fill at price `p`, notional `n`, maker side `s` (+1 bought, minus 1 
 | --- | --- | --- | --- |
 | 1 | Open questions, scaffold repo | Program ID and layout known; one real fill decoded by hand | Done |
 | 2 | Rust indexer: Flint API listing, RPC fetch, decoder, idempotent storage | Re-run adds no duplicates; decoder tests pass on saved real transactions | Done |
-| 3 | Prices and markouts | Curve for one maker, checked by hand | Pending |
-| 4 | API and first page | Pick a maker, see real numbers | Pending |
-| 5 | Chart, PnL, inventory, coverage, leaderboard, live mode, wallet lookup | Smooth with thousands of fills | Pending |
-| 6 | Deploy, README, demo video | Public URL works from a fresh browser | Pending |
+| 3 | Prices and markouts | Curve for one maker, checked by hand | Done |
+| 4 | API and first page | Pick a maker, see real numbers | Done |
+| 5 | Chart, PnL, inventory, coverage, leaderboard, live mode, wallet lookup | Smooth with thousands of fills | Done |
+| 6 | Deploy, README, demo video | Public URL works from a fresh browser | In progress (README + DEMO + Docker done; Cloud Run not yet) |
 
 ## 10. Open questions
 
@@ -136,6 +160,15 @@ For a maker fill at price `p`, notional `n`, maker side `s` (+1 bought, minus 1 
 | 2026-11-24 | Pick makers by ID, not wallet | On chain, makers are numeric IDs; fills are in takers' transactions |
 | 2026-11-24 | Get signatures from Flint's API, decode on chain in Rust | Paging the program's signatures is mostly oracle updates; the API listing is cheap and the decode keeps the Rust and Solana work real |
 | 2026-11-24 | Binance last trade as reference price; skip stock pairs in v1 | Free, millisecond data; no free source found for tokenized stocks |
+| 2026-11-25 | Price USDT markets through USDCUSDT at the same second | A 12 bps USDT premium would bias every markout |
+| 2026-11-25 | Skip reference prices older than 60s by default, and show skipped counts | Thin Binance markets (ORCA) would otherwise score fills against stale prices |
+| 2026-11-25 | Live mode follows Flint's public `SubscribeFills` stream, then decodes each transaction on chain | The stream gives signatures within seconds; decoding keeps maker attribution on chain, not from the API |
+| 2026-11-25 | Live signatures don't move the listing cursor | Otherwise a later backfill would skip the gap before live mode started |
+| 2026-11-25 | Wallet connect through `window.solana`, not `@solana/wallet-adapter` | Only the public key is needed; avoids a large dependency tree |
+| 2026-11-25 | Charts ignore the mouse wheel | Page scrolling kept getting captured; drag and pinch still pan and zoom |
+| 2026-11-27 | Fonts: Geist (body), Space Grotesk (headings), Geist Mono (numbers, tables, charts), replacing Archivo | Same families as flint.trade, so the page reads as made for their audience; their custom Flint Numeric face is left out because the app is not affiliated |
+| 2026-11-25 | Compute markouts on read, not stored | A few thousand fills per maker compute in milliseconds; no cache to invalidate |
+| 2026-11-25 | Bake SQLite into the Cloud Run image; max instances 1 | Free tier scale to zero without Postgres; one instance avoids SQLite writer conflicts |
 | 2026-11-24 | Compute price from atoms, not the event's price fields | Atoms are exact and checked by tests; the price fields' units are unclear |
 | 2026-11-24 | Keep raw transaction JSON in `raw_txs` | Decoder fixes can be replayed without spending RPC calls |
 | 2026-11-24 | Rust build output and local DB on `D:\dev\flint-markouts\` (`target`, `data`) | `C:` is nearly full. (Briefly used `F:`, which turned out to be a network share; SQLite in WAL mode isn't safe there and builds were 5x slower.) |
@@ -169,3 +202,75 @@ Newest at the bottom. One entry per working session: what was done, what was lea
 * Found that WSOL/USDC is thin (about 40 to 60 fills a day); counted 24h fills for all 231 pairs (see section 2).
 * ORCA/USDC 7 day backfill, first pass: 1,992 transactions decoded in 53 minutes on the public RPC (about 0.6 per second with throttling), 2,079 new maker fills. 1,555 older signatures still pending (hit the 2,000 per run limit); 8 came back null from the RPC (marked `missing`, retry on another RPC). Makers seen: 9 (2,333 fills, $22.5k), 5 (61, $12.5k, WSOL only), 0 (2 fills).
 * Next (day 3): Binance price ingest, markout computation and tests, check a few markouts by hand.
+
+### 2026-11-25 (day 3)
+
+* Mapped Flint pairs to Binance markets (table in section 2). Most liquid volume on Binance is in USDT markets, and USDC/USDT was 1.0012, so USDT prices are converted per second.
+* Wrote `prices.rs` (Binance aggTrades client with hour steps and trade id paging, per second last trade buckets, window merging, USDT conversion) and `markouts.rs` (markout formula, notional weighted aggregate with staleness skip). Migration `0002_prices.sql` adds `prices` and `price_windows`.
+* New CLI commands: `prices --pair`, `markouts [--maker] [--pair] [--horizons] [--max-age]`, `check` (prints fills with reference prices for checking by hand).
+* Tests: 22 total, all passing (8 decoder, 6 prices, 5 markouts, 3 idempotency). One test had the wrong expected value (69.057); atoms give exactly 69.058, matching Flint's API.
+* Fetched prices: 7 SOLUSDC windows, 52 ORCAUSDT and USDCUSDT windows, about 6 minutes. Rerun fetched nothing.
+* First markouts (maker side, notional weighted, max age 60s):
+
+  | Horizon | Maker 9 on ORCA (2,265 fills) | Maker 5 on WSOL (61 fills) |
+  | --- | --- | --- |
+  | 0s | +9.1 bps | −2.5 bps |
+  | 1s | +5.4 | −2.6 |
+  | 5s | +7.2 | −2.6 |
+  | 30s | +13.1 | −1.9 |
+  | 60s | +16.6 | −2.2 |
+  | 5m | +4.1 | −0.2 |
+
+  Maker 9 earns spread and the price keeps moving its way for a minute. Maker 5's flat −2 bps at every horizon looks like a pricing offset against Binance's last trade, not adverse selection. ORCA skips 6% to 13% of fills per horizon at 60s max age, and 27% to 52% at 10s.
+* Hand check: recomputed two fills (one WSOL, one ORCA with USDT conversion) in a separate Python script from raw Binance trades. Fill prices, maker sides (against Flint's taker side), reference prices, ages and markouts all matched to 0.01 bps.
+* Noticed: fills listed under ORCA include other pairs (SKR, POPCAT, USDT) from multi hop routes in the same transaction. They are stored and attributed correctly but have no price source.
+* Next (day 4): `axum` API over these queries and the first React page.
+
+### 2026-11-25 (day 4)
+
+* Moved report logic into the library (`report.rs`: `maker_report`, `recent_fills`, `reference_for`) so the CLI and API share one code path. CLI output unchanged.
+* Built `flint-api` (`axum`): five read only endpoints, input validation, a 60 second in memory cache (first `/api/makers` call 0.6s, cached under 0.1s), optional static serving of the web build.
+* Scaffolded `web/` (Vite, React 19, TypeScript). One page: maker list (sorted by notional, markout at 1m), maker title and one line summary, markout curve (hand drawn SVG, horizons spaced evenly by index, solid notional weighted line, dashed plain average, good and adverse bands), per pair table with reference source, latest 50 fills with per fill markouts and Solscan links, coverage and method footer. Selected maker lives in the URL (`?maker=9`).
+* Design: cool paper and navy ink, blue for good and crimson for adverse (not green and red), Archivo with its width axis (wide for titles, condensed for the maker list and table headers), tabular figures. The curve is the one loud element.
+* Checked in the browser pane at desktop and phone widths: both makers render, URL updates, no console errors. Fixed label collisions on the curve (halo and edge inset), dust fills showing as $0.00 (now `<$0.01`), and a phone overflow (grid column needed `minmax(0, 1fr)`).
+* `.claude/launch.json` starts both servers (`api` on 8787, `web` on 5173 with `/api` proxied).
+* Known gaps: chart text is small on phones; many latest ORCA fills show n/a at short horizons because Binance ORCA trades are sparse (correct, but worth explaining on the page); maker 0 has only unpriced fills.
+* Next (day 5): price chart with fill markers (`lightweight-charts`), PnL per pair and inventory, live mode, wallet lookup.
+
+### 2026-11-25 (day 5)
+
+* Probed first: Flint's public `SubscribeFills` stream works over gRPC web (fills arrive within seconds, each with a signature; about one every 20 to 60 seconds across all pairs). `getProgramAccounts` with the maker discriminator returns all 10 maker accounts (IDs 0 to 9) in one public RPC call.
+* Rust: `pnl.rs` (average cost PnL, flips, inventory series, thinning; 7 tests), `makers.rs` (maker account parser and wallet roles; 2 tests), `live.rs` (streaming gRPC web frame parser, reconnect with backoff, decode and store each new transaction, broadcast; 2 tests). New CLI command `makers`. Four new API routes (section 8). 33 tests pass.
+* PnL check: maker 5 on WSOL, average cost method gives +$0.8886; an independent cash flow calculation (cash plus inventory at the mark) gives the same +$0.8886.
+* Web: price chart (reference line plus blue and red fill dots, same second fills merged at notional weighted price), PnL table and two pane PnL and inventory chart, wallet lookup (paste or connect), live feed toggle, n/a explanation under the fills table, markout curve drawn at the real container width so text stays readable on phones.
+* Browser checks: maker 9 and 5 views, wallet lookup (maker 5's admin address selects maker 5), live feed showed a real fill (maker 1 bought USD1 for $23), phone layout. Fixed: charts swallowing the page scroll, a blank left part in charts (fit ran before sizing), "−$0.00" for tiny values, and the SSE stream stuck behind the Vite proxy until the first event.
+* Not tested: the connect wallet button (no wallet extension in the browser pane).
+* Finished the 7 day ORCA backfill: 3,998 of 4,009 listed signatures decoded (10 unavailable from the public RPC, 1 pending), 4,198 maker fills overall. The run's final price step failed because an old copy of the binary didn't know migration 3; reran it with the current build (57 new price windows).
+* Maker 9 on ORCA over the full 7 days (3,909 fills, $47k): weighted markout +6.2 bps at the fill, +2.3 at 5s, +5.3 at 1m, +11.9 at 5m. The plain per fill average is much higher (+11.8 at the fill, +24.2 at 1m), so its small fills do well and its large fills do worse. Worth stating on the page and in the DM.
+* Next (day 6): deploy (Docker, Cloud Run, Postgres or a persistent SQLite volume), README with architecture diagram, demo video.
+
+### 2026-11-25 (day 6)
+
+* Chose a baked SQLite snapshot in the image over Postgres for v1: keeps Cloud Run at min instances 0 and $0, and the local DB already holds the 7 day window (~109 MB after WAL checkpoint).
+* Added `Dockerfile` (Rust release API + Vite `dist` + `data/flint.db`), `.dockerignore`, `scripts/prepare-deploy.ps1`, `scripts/deploy-cloudrun.ps1` (Cloud Build remote image build, so Docker Desktop is optional), `scripts/run-local-prod.ps1`.
+* Wrote root `README.md` (architecture, formula, local and Cloud Run steps, known limits, not affiliated) and `DEMO.md` (60 to 90s shot list).
+* Staged `data/flint.db` (108.6 MB) and production web build. Release `flint-api` smoke test: `/api/health` ok, `/` 200, 4 makers, 4,887 fills / 4,585 decoded.
+* Started `winget install Google.CloudSDK`; installer is waiting on an administrator UAC prompt. No public URL until that finishes and a GCP project is chosen.
+* Next: accept the UAC prompt (or install gcloud yourself), `gcloud auth login`, then `.\scripts\deploy-cloudrun.ps1 -ProjectId YOUR_GCP_PROJECT`. Record the demo from the public URL using `DEMO.md`.
+
+### 2026-11-27 (day 6 review)
+
+* Reviewed the day 6 work: Dockerfile, `.dockerignore`, three deploy scripts, README and DEMO. Also found three color themes (Ink, Spot, Dashboard) added in `ThemeToggle.tsx`, `theme.ts` and `Select.tsx` that weren't logged; checked all three in the browser pane, charts follow the theme, no console errors.
+* Checks: 33 Rust tests pass; web type check, lint (2 minor warnings) and production build pass; clippy has 2 style warnings.
+* Fixed a deploy blocker: with no `.gcloudignore`, `gcloud builds submit` follows `.gitignore`, which excludes `data/`, so the snapshot the Dockerfile copies was never uploaded (`gcloud meta list-files-for-upload` confirmed it). Added `.gcloudignore` that includes `.gitignore` and re-adds `data/flint.db`; confirmed the upload list now has it and still excludes `node_modules`, `target`, `dist` and WAL files.
+* Trimmed the snapshot: `raw_txs` was 96 of 109 MB and the API never reads it. `prepare-deploy.ps1` now deletes it from the deploy copy only and vacuums (12 MB, integrity check ok, all fills kept).
+* Fetched Binance prices for WIF, BOME and RENDER fills (never fetched before, so those pairs showed n/a everywhere). Restaged the snapshot.
+* Fixed README and DEMO copy that said fill markers are sized by notional (they are all one size).
+* gcloud 594 is installed now; no account or project is set. Docker is not installed (not needed: the deploy script builds with Cloud Build).
+* Still open: `gcloud auth login` and a GCP project with billing (Cloud Build and Artifact Registry need billing enabled even on the free tier), deploy, check the URL from a fresh browser, record the video, write the DM, replace `Owner: [your name]` in HANDOFF.md. Live mode on Cloud Run only runs while an instance is up; with min instances 0 the stream stops when idle.
+* Switched fonts to match flint.trade/perps, which loads Geist, Geist Mono, Space Grotesk and a custom Flint Numeric face (checked in the browser with `document.fonts`). The app now uses Geist for body text, Space Grotesk for headings and the maker title, and Geist Mono for numbers, table headers, maker IDs and both chart libraries; Flint Numeric is deliberately not used. Removed the Archivo width axis settings. Checked in the browser: all three faces load, no page overflow, tables and charts fine in the Ink and Dashboard themes.
+* Spacing and type pass: the sidebar overflowed its 220px column (Geist Mono maker rows were 262px wide) and touched the main column. Sidebar is now 248px with a 48px gap and its rows can shrink. Maker IDs moved from Geist Mono 800 to Space Grotesk 500; the title is Space Grotesk 600 with lighter tracking; nothing on the page is heavier than 600 now.
+* Fixed the jump when switching makers: the maker view was remounted on every click and theme change, collapsing to a loading line, and makers without priced pairs dropped the chart sections, which made the browser re-anchor the scroll (once all the way to the top). Now the previous maker stays on screen dimmed until the next loads, charts redraw in place on theme change, and unpriced makers get same height empty states. Measured while scrolled 900px down: switching makers now moves the view 15 to 25px at most (it jumped to 0 before).
+* Sticky navigation: on desktop the sidebar (maker list, lookup, live) stays pinned while scrolling; at every width a slim bar pins to the top once the big maker title scrolls away, showing the maker, its markout at the fill and at 1m, and a Top link. The bar is a zero height sticky element with an overlay, so showing it never moves the page.
+* Cut wordy copy: masthead, maker list hint, unpriced summary, empty curve and chart states (dropped the extra note), curve caption, price chart note, PnL note, n/a note, coverage footer, live feed status, wallet lookup miss. Empty states and the summary still reserve the same height as the real content.
+

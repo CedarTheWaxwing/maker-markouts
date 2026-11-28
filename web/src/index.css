@@ -1,0 +1,878 @@
+:root,
+[data-theme='ink'] {
+  /* Default: cool paper and navy ink. */
+  --paper: #eef1f4;
+  --sheet: #f8f9fb;
+  --ink: #14202b;
+  --muted: #5d6977;
+  --rule: #c9d1da;
+  --good: #2453a6;
+  --bad: #b3264a;
+  --good-wash: rgba(36, 83, 166, 0.06);
+  --bad-wash: rgba(179, 38, 74, 0.06);
+  --chart-grid: #e3e8ee;
+  --selected: #e2e6eb;
+  --page-bg: var(--paper);
+
+  /* Same families as flint.trade (minus their custom numeric face). */
+  --font: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --mono: 'Geist Mono', ui-monospace, monospace;
+  --display: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
+
+  color-scheme: light;
+  color: var(--ink);
+  background: var(--page-bg);
+  background-size: auto;
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Flint Spot landing: cream paper, terracotta and sage. */
+[data-theme='spot'] {
+  --paper: #f4f3eb;
+  --sheet: #ffffff;
+  --ink: #1c1c1a;
+  --muted: #6e6d64;
+  --rule: #d5d3c8;
+  --good: #5f7354;
+  --bad: #964f34;
+  --good-wash: rgba(95, 115, 84, 0.1);
+  --bad-wash: rgba(150, 79, 52, 0.08);
+  --chart-grid: #e6e4d8;
+  --selected: #ebeae4;
+  --page-bg:
+    linear-gradient(rgba(212, 210, 196, 0.35) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(212, 210, 196, 0.35) 1px, transparent 1px),
+    #f4f3eb;
+  background-size: 48px 48px, 48px 48px, auto;
+  color-scheme: light;
+}
+
+/* Flint dashboard: olive terminal, sage bids, rust asks. */
+[data-theme='dashboard'] {
+  --paper: #12140f;
+  --sheet: #181a14;
+  --ink: #d2d4c4;
+  --muted: #8b8d7a;
+  --rule: #2c2e26;
+  --good: #9aa68a;
+  --bad: #b84a38;
+  --good-wash: rgba(154, 166, 138, 0.12);
+  --bad-wash: rgba(184, 74, 56, 0.12);
+  --chart-grid: #23251e;
+  --selected: #1f211a;
+  --page-bg: var(--paper);
+  background-size: auto;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+a {
+  color: var(--good);
+  text-underline-offset: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--good);
+  outline-offset: 2px;
+}
+
+.page {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 40px 32px 56px;
+}
+
+/* Masthead: the title set wide, the explanation kept to one short paragraph. */
+.masthead-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.masthead h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-family: var(--display);
+  letter-spacing: -0.01em;
+}
+
+.masthead p {
+  margin: 6px 0 0;
+  max-width: 62ch;
+  color: var(--muted);
+}
+
+.theme-toggle {
+  display: inline-flex;
+  border: 1px solid var(--rule);
+}
+
+.theme-btn {
+  padding: 5px 10px;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-family: var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.theme-btn:last-child {
+  border-right: 0;
+}
+
+.theme-btn:hover {
+  color: var(--ink);
+  background: var(--sheet);
+}
+
+.theme-btn[aria-pressed='true'] {
+  color: var(--paper);
+  background: var(--ink);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 48px;
+  margin-top: 36px;
+  align-items: start;
+}
+
+/* Maker list: a narrow column of large condensed IDs, read like a ranking. */
+.makers h2 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.makers .hint {
+  margin: 2px 0 12px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.makers ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.makers li {
+  border-bottom: 1px solid var(--rule);
+}
+
+.makers button {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  width: 100%;
+  padding: 10px 12px 10px 16px;
+  border: 0;
+  border-left: 0;
+  box-shadow: none;
+  outline: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.makers button:hover {
+  background: var(--sheet);
+}
+
+.makers button:focus,
+.makers button:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.makers button[aria-current='true'] {
+  border-left: 0;
+  background: var(--selected);
+}
+
+.makers button[aria-current='true']:focus,
+.makers button[aria-current='true']:focus-visible {
+  background: var(--selected);
+}
+
+.maker-id {
+  grid-row: span 2;
+  align-self: center;
+  font-size: 2rem;
+  line-height: 1;
+  font-weight: 500;
+  font-family: var(--display);
+  font-variant-numeric: tabular-nums;
+}
+
+.maker-meta {
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.maker-score {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+/* Maker view */
+.maker-title {
+  margin: 0;
+  font-size: 3.25rem;
+  line-height: 1.05;
+  font-weight: 600;
+  font-family: var(--display);
+  letter-spacing: -0.01em;
+}
+
+.maker-summary {
+  margin: 12px 0 0;
+  max-width: 68ch;
+  font-size: 1.0625rem;
+}
+
+.maker-summary strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.good {
+  color: var(--good);
+}
+
+.bad {
+  color: var(--bad);
+}
+
+.flat {
+  color: var(--muted);
+}
+
+/* The curve is the page's one loud element. */
+.curve {
+  margin: 28px 0 0;
+  padding: 20px 16px 16px;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+}
+
+.curve svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.curve .grid {
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+
+.curve .zero {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+
+.curve .band-good {
+  fill: var(--good-wash);
+}
+
+.curve .band-bad {
+  fill: var(--bad-wash);
+}
+
+.curve .tick,
+.curve .axis-note,
+.curve .xcount {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.curve .xlabel {
+  fill: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.curve .line-main {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+.curve .line-mean {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+
+.curve .dot.good {
+  fill: var(--good);
+}
+
+.curve .dot.bad {
+  fill: var(--bad);
+}
+
+.curve .dot {
+  stroke: var(--sheet);
+  stroke-width: 2;
+}
+
+.curve .value {
+  font-size: 15px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--sheet);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+
+.curve .value.good {
+  fill: var(--good);
+}
+
+.curve .value.bad {
+  fill: var(--bad);
+}
+
+.curve figcaption {
+  margin-top: 8px;
+  max-width: 78ch;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.block {
+  margin-top: 36px;
+}
+
+.block h3 {
+  margin: 0 0 10px;
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+thead th {
+  padding: 6px 10px;
+  border-bottom: 1.5px solid var(--ink);
+  font-weight: 600;
+  font-family: var(--mono);
+  text-align: left;
+  white-space: nowrap;
+}
+
+tbody th,
+tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+}
+
+tbody th {
+  font-weight: 600;
+  text-align: left;
+}
+
+.num {
+  text-align: right;
+}
+
+.source,
+.time {
+  color: var(--muted);
+}
+
+.buy {
+  color: var(--good);
+}
+
+.sell {
+  color: var(--bad);
+}
+
+.note {
+  margin: 10px 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.empty {
+  color: var(--muted);
+}
+
+.error {
+  margin: 24px 0 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--bad);
+  background: var(--bad-wash);
+}
+
+.coverage {
+  margin-top: 56px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.coverage p {
+  margin: 0 0 6px;
+  max-width: 96ch;
+}
+
+@media (max-width: 820px) {
+  .page {
+    padding: 24px 16px 40px;
+  }
+
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    margin-top: 24px;
+  }
+
+  .makers ol {
+    display: flex;
+    gap: 0;
+    overflow-x: auto;
+    border: 1px solid var(--rule);
+  }
+
+  .makers li {
+    flex: 0 0 auto;
+    border-bottom: 0;
+    border-right: 1px solid var(--rule);
+  }
+
+  .makers button {
+    min-width: 170px;
+  }
+
+  .maker-title {
+    font-size: 2.5rem;
+  }
+}
+
+/* Sidebar: maker list, wallet lookup, live feed stacked. */
+.side {
+  display: grid;
+  /* Let the column, not its widest child, set the width. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 32px;
+  align-content: start;
+}
+
+.lookup label,
+.live h2 {
+  display: block;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.lookup-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.lookup input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
+}
+
+.lookup button[type='submit'],
+.toggle {
+  padding: 6px 12px;
+  border: 1.5px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lookup button[type='submit']:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.toggle[aria-pressed='true'] {
+  background: none;
+  color: var(--ink);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--good);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.lookup > .link {
+  margin-top: 6px;
+}
+
+.lookup-msg {
+  margin: 8px 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.live .hint {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.live-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+  font-size: 0.8125rem;
+}
+
+.live-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.live-list li button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.live-list li.mine button {
+  font-weight: 600;
+}
+
+.live-list .when {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.picker-label {
+  white-space: nowrap;
+}
+
+.picker-control {
+  position: relative;
+}
+
+.picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 9.5rem;
+  padding: 6px 12px 6px 10px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.picker-trigger:hover {
+  border-color: var(--muted);
+}
+
+.picker-value {
+  flex: 1;
+  text-align: left;
+}
+
+.picker-chevron {
+  flex: 0 0 auto;
+  display: block;
+  color: var(--muted);
+  transition: transform 160ms ease;
+}
+
+.picker.is-open .picker-chevron {
+  transform: rotate(180deg);
+  color: var(--ink);
+}
+
+.picker-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.picker-option {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.picker-option:hover {
+  background: var(--paper);
+}
+
+.picker-option[aria-selected='true'] {
+  background: var(--selected);
+  font-weight: 600;
+}
+
+.chart-box {
+  height: 360px;
+  margin-top: 4px;
+  border: 1px solid var(--rule);
+}
+
+.block .chart-box + .note,
+.block .scroll + .chart-box {
+  margin-top: 14px;
+}
+
+.key {
+  font-weight: 600;
+}
+
+td.strong {
+  font-weight: 600;
+}
+
+/* Headings in the display face, numbers in the mono face. */
+h2,
+h3 {
+  font-family: var(--display);
+}
+
+.num,
+.maker-score,
+.maker-meta,
+.time,
+.curve svg text,
+.live-list .when {
+  font-family: var(--mono);
+}
+
+thead th {
+  font-size: 0.75rem;
+}
+
+/* While the next maker loads, the previous one stays in place, dimmed. */
+.maker[data-stale] {
+  opacity: 0.55;
+  transition: opacity 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .maker[data-stale] {
+    transition: none;
+  }
+}
+
+/* Empty states hold the same space as the charts they replace. */
+.curve-empty,
+.chart-empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  text-align: center;
+}
+
+.curve-empty {
+  /* Matches a drawn curve: 340px chart, padding and a two line caption. */
+  min-height: 463px;
+}
+
+.curve-empty p,
+.chart-empty p {
+  max-width: 44ch;
+  margin: 0;
+  padding: 0 16px;
+}
+
+/* Sticky maker bar: a zero height sticky anchor with an overlay, so showing it never moves the page. */
+.maker-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: 0;
+}
+
+.maker-bar-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease,
+    visibility 0s linear 120ms;
+}
+
+.maker-bar-inner[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+.maker-bar-name {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: var(--display);
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.maker-bar-stats {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.maker-bar-stats strong {
+  font-weight: 600;
+}
+
+.maker-bar-top {
+  margin-left: auto;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .maker-bar-inner,
+  .maker-bar-inner[data-shown] {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* Desktop: the maker list stays in view while the page scrolls. */
+@media (min-width: 821px) {
+  .side {
+    position: sticky;
+    top: 24px;
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Empty chart box matches a drawn chart plus its one line note (360 + 36). */
+.chart-empty {
+  height: 396px;
+}
+
+/* Two lines reserved, so makers with a one line summary don't pull the page up. */
+.maker-summary {
+  min-height: 3em;
+}
+

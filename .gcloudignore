@@ -1,0 +1,10 @@
+# Files Cloud Build uploads for `gcloud builds submit`.
+# Same as .gitignore, except the staged SQLite snapshot must be uploaded:
+# the Dockerfile copies data/flint.db into the image.
+.git
+.gitignore
+.claude
+.cursor
+#!include:.gitignore
+!data/
+!data/flint.db

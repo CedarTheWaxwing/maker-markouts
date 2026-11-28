@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings to run on macOS, Linux and Git Bash.
+*.sh text eol=lf
+# SQLite snapshot.
+*.db binary

@@ -1,0 +1,299 @@
+//! Per maker reports shared by the CLI and the API.
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use serde::Serialize;
+
+use crate::markouts::{aggregate, markout_bps, Fill, HorizonStat};
+use crate::prices::{PriceSource, Reference, Series};
+use crate::store::{FillRow, Store};
+
+/// Seconds of history kept before each fill, so `m(t)` has a recent trade.
+pub const PRICE_LOOKBACK_S: i64 = 120;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PairReport {
+    pub pair: String,
+    /// `None` when the pair has no reference price.
+    pub source: Option<String>,
+    pub fills: usize,
+    pub notional: f64,
+    pub first_ts: i64,
+    pub last_ts: i64,
+    pub stats: Vec<HorizonStat>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MakerReport {
+    pub maker_id: Option<i64>,
+    pub horizons: Vec<i64>,
+    pub max_age_s: i64,
+    pub fills: usize,
+    pub priced_fills: usize,
+    pub notional: f64,
+    pub first_ts: Option<i64>,
+    pub last_ts: Option<i64>,
+    pub pairs: Vec<PairReport>,
+    /// Notional weighted across priced pairs.
+    pub overall: Vec<HorizonStat>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FillView {
+    pub signature: String,
+    pub event_index: i64,
+    pub ts: i64,
+    pub maker_id: i64,
+    pub pair: String,
+    pub side: i8,
+    pub price: f64,
+    pub size: f64,
+    pub notional: f64,
+    /// Markout per requested horizon; `None` when no fresh price existed.
+    pub markouts: Vec<Option<f64>>,
+}
+
+pub async fn reference_for(store: &Store, pair: &str, start: i64, end: i64) -> Result<Option<(Reference, String)>> {
+    let Some(source) = PriceSource::for_pair(pair) else { return Ok(None) };
+    let symbols = source.symbols();
+    let mut series = Vec::with_capacity(symbols.len());
+    for symbol in &symbols {
+        series.push(Series::new(store.price_series(symbol, start, end).await?));
+    }
+    let reference = if series.len() == 2 {
+        let den = series.pop().unwrap();
+        Reference::Ratio(series.pop().unwrap(), den)
+    } else {
+        Reference::Direct(series.pop().unwrap())
+    };
+    Ok(Some((reference, source.label())))
+}
+
+fn to_fill(f: &FillRow) -> Fill {
+    Fill { ts: f.block_time, side: f.maker_side, price: f.price(), notional: f.notional() }
+}
+
+fn group_by_pair(rows: Vec<FillRow>) -> BTreeMap<String, Vec<FillRow>> {
+    let mut by_pair: BTreeMap<String, Vec<FillRow>> = BTreeMap::new();
+    for f in rows {
+        by_pair.entry(f.pair.clone()).or_default().push(f);
+    }
+    by_pair
+}
+
+pub async fn maker_report(
+    store: &Store,
+    maker: Option<i64>,
+    pair: Option<&str>,
+    horizons: &[i64],
+    max_age_s: i64,
+) -> Result<MakerReport> {
+    let rows = store.fills_for(maker, pair).await?;
+    let fills = rows.len();
+    let notional = rows.iter().map(FillRow::notional).sum();
+    let first_ts = rows.first().map(|f| f.block_time);
+    let last_ts = rows.last().map(|f| f.block_time);
+    let max_h = horizons.iter().copied().max().unwrap_or(0);
+
+    let mut pairs = Vec::new();
+    let mut priced_fills = 0;
+    // Per horizon: (weighted sum, notional, plain sum, fills, skipped).
+    let mut acc: BTreeMap<i64, (f64, f64, f64, usize, usize)> = BTreeMap::new();
+    for (label, rows) in group_by_pair(rows) {
+        let first = rows.first().unwrap().block_time;
+        let last = rows.last().unwrap().block_time;
+        let reference = reference_for(store, &label, first - PRICE_LOOKBACK_S, last + max_h + 1).await?;
+        let (stats, source) = match &reference {
+            Some((r, src)) => {
+                priced_fills += rows.len();
+                let fills: Vec<Fill> = rows.iter().map(to_fill).collect();
+                (aggregate(&fills, horizons, max_age_s, |t| r.at(t)), Some(src.clone()))
+            }
+            None => (Vec::new(), None),
+        };
+        for s in &stats {
+            let e = acc.entry(s.horizon_s).or_default();
+            e.0 += s.bps.unwrap_or(0.0) * s.notional;
+            e.1 += s.notional;
+            e.2 += s.mean_bps.unwrap_or(0.0) * s.fills as f64;
+            e.3 += s.fills;
+            e.4 += s.skipped;
+        }
+        pairs.push(PairReport {
+            fills: rows.len(),
+            notional: rows.iter().map(FillRow::notional).sum(),
+            first_ts: first,
+            last_ts: last,
+            pair: label,
+            source,
+            stats,
+        });
+    }
+    pairs.sort_by(|a, b| b.notional.total_cmp(&a.notional));
+    let overall = horizons
+        .iter()
+        .map(|h| {
+            let (wsum, wtot, sum, n, skipped) = acc.get(h).copied().unwrap_or_default();
+            HorizonStat {
+                horizon_s: *h,
+                bps: (wtot > 0.0).then(|| wsum / wtot),
+                mean_bps: (n > 0).then(|| sum / n as f64),
+                fills: n,
+                notional: wtot,
+                skipped,
+            }
+        })
+        .collect();
+    Ok(MakerReport {
+        maker_id: maker,
+        horizons: horizons.to_vec(),
+        max_age_s,
+        fills,
+        priced_fills,
+        notional,
+        first_ts,
+        last_ts,
+        pairs,
+        overall,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PairPnl {
+    pub pair: String,
+    pub base: String,
+    /// Where the mark price came from: a reference source, or "last fill".
+    pub mark_source: String,
+    pub fills: usize,
+    pub pnl: crate::pnl::PnlReport,
+}
+
+/// PnL and inventory per pair, inventory starting at zero at the first indexed fill.
+pub async fn maker_pnl(store: &Store, maker: i64, max_points: usize) -> Result<Vec<PairPnl>> {
+    let rows = store.fills_for(Some(maker), None).await?;
+    let mut out = Vec::new();
+    for (label, rows) in group_by_pair(rows) {
+        let last = rows.last().unwrap();
+        let reference = reference_for(store, &label, last.block_time - PRICE_LOOKBACK_S, last.block_time + 3600).await?;
+        // Mark at the latest reference price we hold, else at the last fill.
+        let (mark, mark_source) = match reference.as_ref().and_then(|(r, src)| r.at(last.block_time + 3600).map(|(m, _)| (m, src.clone()))) {
+            Some((m, src)) => (m, src),
+            None => (last.price(), "last fill".to_string()),
+        };
+        let fills: Vec<crate::pnl::PnlFill> = rows
+            .iter()
+            .map(|f| crate::pnl::PnlFill {
+                ts: f.block_time,
+                side: f.maker_side,
+                base: f.base_atoms as f64 / 10f64.powi(f.base_decimals as i32),
+                quote: f.notional(),
+            })
+            .collect();
+        let mut pnl = crate::pnl::pnl(&fills, Some(mark));
+        pnl.series = crate::pnl::thin(&pnl.series, max_points);
+        out.push(PairPnl {
+            base: label.split('/').next().unwrap_or_default().to_string(),
+            pair: label,
+            mark_source,
+            fills: rows.len(),
+            pnl,
+        });
+    }
+    out.sort_by(|a, b| b.fills.cmp(&a.fills));
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChartFill {
+    pub ts: i64,
+    pub side: i8,
+    pub price: f64,
+    pub notional: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChartData {
+    pub pair: String,
+    pub source: Option<String>,
+    /// (unix seconds, reference price), sampled every `step_s` and at each fill.
+    pub prices: Vec<(i64, f64)>,
+    pub step_s: i64,
+    pub fills: Vec<ChartFill>,
+}
+
+/// Reference price line plus one marker per fill, for one maker and pair.
+pub async fn chart_data(store: &Store, maker: i64, pair: &str, max_fills: usize) -> Result<ChartData> {
+    let mut rows = store.fills_for(Some(maker), Some(pair)).await?;
+    if rows.len() > max_fills {
+        rows.drain(..rows.len() - max_fills);
+    }
+    let fills: Vec<ChartFill> = rows
+        .iter()
+        .map(|f| ChartFill { ts: f.block_time, side: f.maker_side, price: f.price(), notional: f.notional() })
+        .collect();
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(ChartData { pair: pair.into(), source: None, prices: vec![], step_s: 60, fills });
+    };
+    let (start, end) = (first.block_time - PRICE_LOOKBACK_S, last.block_time + 300);
+    let Some((reference, source)) = reference_for(store, pair, start, end).await? else {
+        return Ok(ChartData { pair: pair.into(), source: None, prices: vec![], step_s: 60, fills });
+    };
+    // Aim for about 4,000 samples whatever the range.
+    let step_s = (((end - start) / 4000).max(1) as f64).max(1.0) as i64;
+    let mut times: Vec<i64> = (start..=end).step_by(step_s as usize).collect();
+    times.extend(rows.iter().map(|f| f.block_time));
+    times.sort_unstable();
+    times.dedup();
+    let prices = times
+        .into_iter()
+        .filter_map(|t| reference.at(t).filter(|(_, age)| *age <= crate::markouts::DEFAULT_MAX_AGE_S).map(|(p, _)| (t, p)))
+        .collect();
+    Ok(ChartData { pair: pair.into(), source: Some(source), prices, step_s, fills })
+}
+
+/// Most recent fills first, each with markouts at `horizons`.
+pub async fn recent_fills(
+    store: &Store,
+    maker: Option<i64>,
+    pair: Option<&str>,
+    horizons: &[i64],
+    max_age_s: i64,
+    limit: usize,
+) -> Result<Vec<FillView>> {
+    let mut rows = store.fills_for(maker, pair).await?;
+    rows.reverse();
+    rows.truncate(limit);
+    let max_h = horizons.iter().copied().max().unwrap_or(0);
+    let mut out = Vec::with_capacity(rows.len());
+    for (label, group) in group_by_pair(rows) {
+        let first = group.iter().map(|f| f.block_time).min().unwrap();
+        let last = group.iter().map(|f| f.block_time).max().unwrap();
+        let reference = reference_for(store, &label, first - PRICE_LOOKBACK_S, last + max_h + 1).await?;
+        for f in group {
+            let price = f.price();
+            let markouts = horizons
+                .iter()
+                .map(|h| {
+                    let (r, _) = reference.as_ref()?;
+                    let (m, age) = r.at(f.block_time + h)?;
+                    (age <= max_age_s).then(|| markout_bps(f.maker_side, price, m))
+                })
+                .collect();
+            out.push(FillView {
+                size: f.base_atoms as f64 / 10f64.powi(f.base_decimals as i32),
+                notional: f.notional(),
+                price,
+                markouts,
+                ts: f.block_time,
+                maker_id: f.maker_id,
+                side: f.maker_side,
+                event_index: f.event_index,
+                signature: f.signature,
+                pair: f.pair,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.signature.cmp(&b.signature)).then(a.event_index.cmp(&b.event_index)));
+    Ok(out)
+}

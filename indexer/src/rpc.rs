@@ -83,6 +83,25 @@ impl Rpc {
         }
     }
 
+    /// Every account owned by `program` whose data starts with `prefix`, as (pubkey, data).
+    pub async fn program_accounts_with_prefix(&self, program: &str, prefix: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+        use base64::Engine;
+        let result = self
+            .call(
+                "getProgramAccounts",
+                json!([program, {"encoding": "base64", "filters": [{"memcmp": {"offset": 0, "bytes": bs58::encode(prefix).into_string(), "encoding": "base58"}}]}]),
+            )
+            .await?;
+        let mut out = Vec::new();
+        for item in result.as_array().cloned().unwrap_or_default() {
+            let key = item["pubkey"].as_str().unwrap_or_default().to_string();
+            let b64 = item["account"]["data"][0].as_str().unwrap_or_default();
+            let data = base64::engine::general_purpose::STANDARD.decode(b64).context("account data")?;
+            out.push((key, data));
+        }
+        Ok(out)
+    }
+
     /// Returns `None` when the node no longer has the transaction.
     pub async fn get_transaction(&self, signature: &str) -> Result<Option<(RpcTransaction, String)>> {
         let result = self

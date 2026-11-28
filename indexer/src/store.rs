@@ -20,7 +20,31 @@ pub struct Cursor {
     pub oldest_us: i64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone)]
+pub struct FillRow {
+    pub signature: String,
+    pub event_index: i64,
+    pub block_time: i64,
+    pub maker_id: i64,
+    pub pair: String,
+    pub maker_side: i8,
+    pub base_atoms: u64,
+    pub quote_atoms: u64,
+    pub base_decimals: u32,
+    pub quote_decimals: u32,
+}
+
+impl FillRow {
+    pub fn price(&self) -> f64 {
+        crate::markouts::fill_price(self.base_atoms, self.base_decimals, self.quote_atoms, self.quote_decimals)
+    }
+
+    pub fn notional(&self) -> f64 {
+        self.quote_atoms as f64 / 10f64.powi(self.quote_decimals as i32)
+    }
+}
+
+#[derive(Debug, Default, serde::Serialize)]
 pub struct Coverage {
     pub listed: i64,
     pub decoded: i64,
@@ -244,6 +268,155 @@ impl Store {
             oldest_us: r.get(5),
             newest_us: r.get(6),
         })
+    }
+
+    /// Decoded fills with pair label and decimals, oldest first.
+    pub async fn fills_for(&self, maker: Option<i64>, pair: Option<&str>) -> Result<Vec<FillRow>> {
+        let rows = sqlx::query(
+            "SELECT f.signature, f.event_index, f.block_time, f.maker_id, p.label, f.maker_side,
+                    f.base_atoms, f.quote_atoms, b.decimals, q.decimals
+             FROM fills f
+             JOIN pairs p ON p.base_id = f.base_spot AND p.quote_id = f.quote_spot
+             JOIN spots b ON b.id = f.base_spot
+             JOIN spots q ON q.id = f.quote_spot
+             WHERE f.block_time IS NOT NULL
+               AND (?1 IS NULL OR f.maker_id = ?1)
+               AND (?2 IS NULL OR p.label = ?2)
+             ORDER BY f.block_time, f.signature, f.event_index",
+        )
+        .bind(maker)
+        .bind(pair)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| FillRow {
+                signature: r.get(0),
+                event_index: r.get(1),
+                block_time: r.get(2),
+                maker_id: r.get(3),
+                pair: r.get(4),
+                maker_side: r.get::<i64, _>(5) as i8,
+                base_atoms: r.get::<i64, _>(6) as u64,
+                quote_atoms: r.get::<i64, _>(7) as u64,
+                base_decimals: r.get::<i64, _>(8) as u32,
+                quote_decimals: r.get::<i64, _>(9) as u32,
+            })
+            .collect())
+    }
+
+    pub async fn price_windows(&self, symbol: &str) -> Result<Vec<(i64, i64)>> {
+        let rows = sqlx::query("SELECT start_s, end_s FROM price_windows WHERE symbol = ?")
+            .bind(symbol)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Save one fetched window's per second prices and record the window, atomically.
+    pub async fn save_prices(&self, symbol: &str, window: (i64, i64), points: &[(i64, f64)], trades: usize) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for (ts, px) in points {
+            sqlx::query("INSERT OR REPLACE INTO prices (symbol, ts, price) VALUES (?, ?, ?)")
+                .bind(symbol)
+                .bind(ts)
+                .bind(px)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO price_windows (symbol, start_s, end_s, trades) VALUES (?, ?, ?, ?)")
+            .bind(symbol)
+            .bind(window.0)
+            .bind(window.1)
+            .bind(trades as i64)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn price_series(&self, symbol: &str, start: i64, end: i64) -> Result<Vec<(i64, f64)>> {
+        let rows = sqlx::query("SELECT ts, price FROM prices WHERE symbol = ? AND ts BETWEEN ? AND ? ORDER BY ts")
+            .bind(symbol)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Decoded fills per pair: (pair, fills, notional in USDC).
+    pub async fn fills_by_pair(&self) -> Result<Vec<(String, i64, f64)>> {
+        let rows = sqlx::query(
+            "SELECT p.label, count(*), sum(f.quote_atoms) / 1e6
+             FROM fills f JOIN pairs p ON p.base_id = f.base_spot AND p.quote_id = f.quote_spot
+             GROUP BY p.label ORDER BY count(*) DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
+    }
+
+    /// Queue one live signature without moving the pair's listing cursor, so a
+    /// later backfill still fills any gap before live mode started.
+    /// Returns false when the signature was already known.
+    pub async fn enqueue_live(&self, pair: &str, f: &FillEvent) -> Result<bool> {
+        let r = sqlx::query("INSERT OR IGNORE INTO fill_queue (signature, pair, ts_us, slot) VALUES (?, ?, ?, ?)")
+            .bind(&f.signature)
+            .bind(pair)
+            .bind(f.ts_micros() as i64)
+            .bind(f.slot as i64)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    pub async fn pair_label(&self, base_spot: u16) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT label FROM pairs WHERE base_id = ? AND quote_id = 0")
+            .bind(base_spot as i64)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    pub async fn upsert_makers(&self, makers: &[crate::makers::MakerAccount], now: i64) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for m in makers {
+            sqlx::query(
+                "INSERT INTO makers (maker_id, account, admin, withdraw_authority, quoting_authorities, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(maker_id) DO UPDATE SET account = excluded.account, admin = excluded.admin,
+                    withdraw_authority = excluded.withdraw_authority,
+                    quoting_authorities = excluded.quoting_authorities, updated_at = excluded.updated_at",
+            )
+            .bind(m.maker_id as i64)
+            .bind(&m.account)
+            .bind(&m.admin)
+            .bind(&m.withdraw_authority)
+            .bind(serde_json::to_string(&m.quoting_authorities)?)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn maker_accounts(&self) -> Result<Vec<crate::makers::MakerAccount>> {
+        let rows = sqlx::query(
+            "SELECT maker_id, account, admin, withdraw_authority, quoting_authorities FROM makers ORDER BY maker_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| crate::makers::MakerAccount {
+                maker_id: r.get::<i64, _>(0) as u16,
+                account: r.get(1),
+                admin: r.get(2),
+                withdraw_authority: r.get(3),
+                quoting_authorities: serde_json::from_str(&r.get::<String, _>(4)).unwrap_or_default(),
+            })
+            .collect())
     }
 
     /// (maker_id, fills, notional in quote atoms) per maker.

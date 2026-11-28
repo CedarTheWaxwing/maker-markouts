@@ -1,0 +1,10 @@
+**/.git
+**/.claude
+**/node_modules
+**/dist
+**/target
+**/*.db-shm
+**/*.db-wal
+**/.env
+**/agent-transcripts
+web/README.md

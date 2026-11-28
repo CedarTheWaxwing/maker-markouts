@@ -1,0 +1,386 @@
+import { useEffect, useRef, useState } from 'react'
+import { api, type Coverage, type FillsResponse, type MakerReport, type MakerRow } from './api'
+import { bps, count, dateRange, fillTime, horizonLabel, price, tone, usd } from './format'
+import { LiveFeed } from './LiveFeed'
+import { MarkoutCurve } from './MarkoutCurve'
+import { PnlSection } from './PnlSection'
+import { PriceChart } from './PriceChart'
+import { ThemeToggle } from './ThemeToggle'
+import { applyTheme, readStoredTheme, type Theme } from './theme'
+import { WalletLookup } from './WalletLookup'
+
+const HEADLINE_HORIZON = 60
+
+function useMakerFromUrl(): [number | null, (id: number) => void] {
+  const read = () => {
+    const v = new URLSearchParams(window.location.search).get('maker')
+    return v !== null && /^\d+$/.test(v) ? Number(v) : null
+  }
+  const [id, setId] = useState<number | null>(read)
+  useEffect(() => {
+    const onPop = () => setId(read())
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  const select = (next: number) => {
+    window.history.pushState(null, '', `?maker=${next}`)
+    setId(next)
+  }
+  return [id, select]
+}
+
+export default function App() {
+  const [makers, setMakers] = useState<MakerRow[] | null>(null)
+  const [coverage, setCoverage] = useState<Coverage | null>(null)
+  const [liveAvailable, setLiveAvailable] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [theme, setTheme] = useState<Theme>(() => readStoredTheme())
+  const [urlMaker, selectMaker] = useMakerFromUrl()
+
+  useEffect(() => {
+    api
+      .makers()
+      .then(setMakers)
+      .catch((e) => setError(String(e.message ?? e)))
+    api
+      .coverage()
+      .then(setCoverage)
+      .catch(() => {})
+    api
+      .health()
+      .then((h) => setLiveAvailable(h.live))
+      .catch(() => {})
+  }, [])
+
+  const changeTheme = (next: Theme) => {
+    applyTheme(next)
+    setTheme(next)
+  }
+
+  const selected = urlMaker ?? makers?.[0]?.maker_id ?? null
+
+  return (
+    <div className="page">
+      <header className="masthead">
+        <div className="masthead-row">
+          <h1>Flint maker markouts</h1>
+          <ThemeToggle theme={theme} onChange={changeTheme} />
+        </div>
+        <p>
+          Where the price went after each Flint Spot maker's fills. Public Solana data, not affiliated with Flint.
+        </p>
+      </header>
+
+      {error && (
+        <p className="error" role="alert">
+          Couldn't load makers: {error}. Check that the API is running.
+        </p>
+      )}
+
+      <div className="layout">
+        <aside className="side">
+          <MakerList makers={makers} selected={selected} onSelect={selectMaker} />
+          <WalletLookup onSelect={selectMaker} />
+          {liveAvailable && <LiveFeed selected={selected} onSelect={selectMaker} />}
+        </aside>
+        <main>
+          {selected !== null ? (
+            <MakerView id={selected} theme={theme} />
+          ) : (
+            !error && <p className="empty">Loading makers.</p>
+          )}
+        </main>
+      </div>
+
+      <CoverageLine coverage={coverage} />
+    </div>
+  )
+}
+
+function MakerList({
+  makers,
+  selected,
+  onSelect,
+}: {
+  makers: MakerRow[] | null
+  selected: number | null
+  onSelect: (id: number) => void
+}) {
+  return (
+    <nav className="makers" aria-label="Makers">
+      <h2>Makers</h2>
+      <p className="hint">Markout at {horizonLabel(HEADLINE_HORIZON)}</p>
+      <ol>
+        {(makers ?? []).map((m) => {
+          const i = m.horizons.indexOf(HEADLINE_HORIZON)
+          const v = i >= 0 ? m.markouts[i] : null
+          return (
+            <li key={m.maker_id}>
+              <button
+                type="button"
+                aria-current={m.maker_id === selected ? 'true' : undefined}
+                onClick={() => onSelect(m.maker_id)}
+              >
+                <span className="maker-id">{m.maker_id}</span>
+                <span className="maker-meta">
+                  {count(m.fills)} {m.fills === 1 ? 'fill' : 'fills'}, {usd(m.notional)}
+                </span>
+                <span className={`maker-score ${tone(v)}`}>{v === null ? 'unpriced' : `${bps(v)} bps`}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
+}
+
+function MakerView({ id, theme }: { id: number; theme: Theme }) {
+  const [report, setReport] = useState<MakerReport | null>(null)
+  const [fills, setFills] = useState<FillsResponse | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const titleRef = useRef<HTMLHeadingElement>(null)
+
+  // Switching makers keeps the last maker on screen (dimmed) until the new
+  // data arrives, instead of collapsing the page to a loading line.
+  useEffect(() => {
+    let current = true
+    api
+      .markouts(id)
+      .then((r) => current && (setReport(r), setError(null)))
+      .catch((e) => current && setError(String(e.message ?? e)))
+    api
+      .fills(id, 50)
+      .then((f) => current && setFills(f))
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [id])
+
+  if (error)
+    return (
+      <p className="error">
+        Couldn't load maker {id}: {error}
+      </p>
+    )
+  if (!report) return <p className="empty">Loading maker {id}.</p>
+
+  const priced = report.pairs.filter((p) => p.source)
+  const unpriced = report.pairs.filter((p) => !p.source)
+  const spread = report.overall.find((s) => s.horizon_s === 0)?.bps ?? null
+  const minute = report.overall.find((s) => s.horizon_s === HEADLINE_HORIZON)?.bps ?? null
+
+  return (
+    <article className="maker" aria-busy={report.maker_id !== id} data-stale={report.maker_id !== id || undefined}>
+      <StickyMakerBar id={report.maker_id} spread={spread} minute={minute} titleRef={titleRef} />
+      <h2 className="maker-title" ref={titleRef}>
+        Maker {report.maker_id}
+      </h2>
+      <p className="maker-summary">
+        {count(report.fills)} fills worth {usd(report.notional)} on {report.pairs.length}{' '}
+        {report.pairs.length === 1 ? 'pair' : 'pairs'}, {dateRange(report.first_ts, report.last_ts)} (UTC).{' '}
+        {spread !== null && minute !== null ? (
+          <>
+            Captured <strong className={tone(spread)}>{bps(spread)} bps</strong> at the fill and{' '}
+            <strong className={tone(minute)}>{bps(minute)} bps</strong> a minute later.
+          </>
+        ) : (
+          'No priced fills yet.'
+        )}
+      </p>
+
+      <MarkoutCurve stats={report.overall} />
+
+      {priced.length > 0 ? (
+        <PriceChart maker={report.maker_id} pairs={priced.map((p) => p.pair)} theme={theme} />
+      ) : (
+        // Keep the section in place for makers with nothing to chart, so the page doesn't jump.
+        <section className="block">
+          <div className="block-head">
+            <h3>Fills against the reference price</h3>
+          </div>
+          <div className="chart-box chart-empty">
+            <p>No reference price for these pairs.</p>
+          </div>
+        </section>
+      )}
+
+      <section className="block">
+        <h3>By pair</h3>
+        {priced.length > 0 && (
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Pair</th>
+                  <th scope="col" className="num">
+                    Fills
+                  </th>
+                  <th scope="col" className="num">
+                    Notional
+                  </th>
+                  {report.horizons.map((h) => (
+                    <th scope="col" className="num" key={h}>
+                      {horizonLabel(h)}
+                    </th>
+                  ))}
+                  <th scope="col">Reference price</th>
+                </tr>
+              </thead>
+              <tbody>
+                {priced.map((p) => (
+                  <tr key={p.pair}>
+                    <th scope="row">{p.pair}</th>
+                    <td className="num">{count(p.fills)}</td>
+                    <td className="num">{usd(p.notional)}</td>
+                    {p.stats.map((s) => (
+                      <td className={`num ${tone(s.bps)}`} key={s.horizon_s}>
+                        {bps(s.bps)}
+                      </td>
+                    ))}
+                    <td className="source">{p.source?.replace('binance:', 'Binance ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {unpriced.length > 0 && (
+          <p className="note">
+            No reference price: {unpriced.map((p) => `${p.pair} (${count(p.fills)} fills)`).join(', ')}
+            .
+          </p>
+        )}
+      </section>
+
+      <PnlSection maker={id} theme={theme} />
+
+      <section className="block">
+        <h3>Latest fills</h3>
+        {fills ? (
+          <div className="scroll">
+            <table className="fills">
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">Pair</th>
+                  <th scope="col">Maker side</th>
+                  <th scope="col" className="num">
+                    Price
+                  </th>
+                  <th scope="col" className="num">
+                    Notional
+                  </th>
+                  {fills.horizons.map((h) => (
+                    <th scope="col" className="num" key={h}>
+                      {horizonLabel(h)}
+                    </th>
+                  ))}
+                  <th scope="col">Transaction</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fills.fills.map((f) => (
+                  <tr key={`${f.signature}:${f.event_index}`}>
+                    <td className="time">{fillTime(f.ts)}</td>
+                    <td>{f.pair}</td>
+                    <td className={f.side > 0 ? 'buy' : 'sell'}>{f.side > 0 ? 'bought' : 'sold'}</td>
+                    <td className="num">{price(f.price)}</td>
+                    <td className="num">{usd(f.notional)}</td>
+                    {f.markouts.map((m, i) => (
+                      <td
+                        className={`num ${tone(m)}`}
+                        key={i}
+                        title={m === null ? 'No reference trade in the prior 60s' : undefined}
+                      >
+                        {bps(m)}
+                      </td>
+                    ))}
+                    <td>
+                      <a href={`https://solscan.io/tx/${f.signature}`} target="_blank" rel="noreferrer">
+                        {f.signature.slice(0, 8)}
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="empty">Loading fills.</p>
+        )}
+        <p className="note">
+          n/a: no reference trade in the prior 60 seconds.
+        </p>
+      </section>
+    </article>
+  )
+}
+
+function CoverageLine({ coverage }: { coverage: Coverage | null }) {
+  if (!coverage) return null
+  const c = coverage.indexing
+  const priced = coverage.pairs.filter((p) => p.source).reduce((a, p) => a + p.fills, 0)
+  const total = coverage.pairs.reduce((a, p) => a + p.fills, 0)
+  const range = dateRange(
+    c.oldest_us === null ? null : Math.floor(c.oldest_us / 1e6),
+    c.newest_us === null ? null : Math.floor(c.newest_us / 1e6),
+  )
+  return (
+    <footer className="coverage">
+      <p>
+        Decoded {count(c.decoded)} of {count(c.listed)} swaps listed by Flint, {range}
+        {c.pending > 0 && `, ${count(c.pending)} still queued`}
+        {c.missing > 0 && `, ${count(c.missing)} unavailable from RPC`}. {count(total)} maker fills, {count(priced)}{' '}
+        priced.
+      </p>
+      <p>
+        Markout = side × (reference at t + Δ − fill price) / fill price, in bps. Reference: last Binance trade each
+        second, in USDC, at most 60s old.
+      </p>
+    </footer>
+  )
+}
+
+// Pins to the top once the big title has scrolled away, so you always know
+// which maker you're reading. It overlays the page instead of taking space.
+function StickyMakerBar({
+  id,
+  spread,
+  minute,
+  titleRef,
+}: {
+  id: number
+  spread: number | null
+  minute: number | null
+  titleRef: React.RefObject<HTMLHeadingElement | null>
+}) {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const el = titleRef.current
+    if (!el) return
+    const io = new IntersectionObserver(([e]) => setShown(!e.isIntersecting && e.boundingClientRect.top < 0))
+    io.observe(el)
+    return () => io.disconnect()
+  }, [titleRef])
+  return (
+    <div className="maker-bar" aria-hidden={!shown}>
+      <div className="maker-bar-inner" data-shown={shown || undefined}>
+        <span className="maker-bar-name">Maker {id}</span>
+        {spread !== null && minute !== null ? (
+          <span className="maker-bar-stats">
+            <strong className={tone(spread)}>{bps(spread)} bps</strong> at fill,{' '}
+            <strong className={tone(minute)}>{bps(minute)} bps</strong> at {horizonLabel(HEADLINE_HORIZON)}
+          </span>
+        ) : (
+          <span className="maker-bar-stats flat">unpriced</span>
+        )}
+        <a className="maker-bar-top" href="#top" onClick={(e) => (e.preventDefault(), window.scrollTo({ top: 0 }))}>
+          Top
+        </a>
+      </div>
+    </div>
+  )
+}
+

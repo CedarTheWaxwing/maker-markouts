@@ -5,6 +5,9 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use flint_indexer::decode::{decode_transaction, parse_rpc_json};
 use flint_indexer::flint_api::{FlintApi, MAINNET_API, MAX_FILLS_PER_CALL};
+use flint_indexer::markouts::{HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
+use flint_indexer::report::{maker_report, reference_for, PRICE_LOOKBACK_S};
+use flint_indexer::prices::{bucket_last_per_second, merge_windows, Binance, PriceSource, BINANCE_DATA_API};
 use flint_indexer::rpc::{Rpc, PUBLIC_MAINNET_RPC};
 use flint_indexer::store::Store;
 use tokio::task::JoinSet;
@@ -61,6 +64,35 @@ enum Cmd {
         #[arg(long, default_value_t = 3.0)]
         rps: f64,
     },
+    /// Fetch Binance reference prices around every decoded fill of a pair.
+    Prices {
+        #[arg(long, default_value = "WSOL/USDC")]
+        pair: String,
+    },
+    /// Print markouts per pair and overall.
+    Markouts {
+        #[arg(long)]
+        maker: Option<i64>,
+        #[arg(long)]
+        pair: Option<String>,
+        /// Comma separated horizons in seconds.
+        #[arg(long, value_delimiter = ',', default_values_t = DEFAULT_HORIZONS.to_vec())]
+        horizons: Vec<i64>,
+        /// Max age in seconds of the reference price at lookup time.
+        #[arg(long, default_value_t = DEFAULT_MAX_AGE_S)]
+        max_age: i64,
+    },
+    /// Print individual fills with their reference prices, for checking by hand.
+    Check {
+        #[arg(long)]
+        maker: Option<i64>,
+        #[arg(long)]
+        pair: Option<String>,
+        #[arg(long, default_value_t = 5)]
+        n: usize,
+    },
+    /// Refresh Flint maker accounts (admin, withdraw authority, quoting keys) from RPC.
+    Makers,
     /// Print coverage and per maker totals.
     Stats,
     /// Decode a saved getTransaction JSON file and print the result.
@@ -101,6 +133,22 @@ async fn main() -> Result<()> {
             stats(&store).await?;
         }
         Cmd::Stats => stats(&store).await?,
+        Cmd::Makers => {
+            let rpc = Rpc::new(&cli.rpc, 2.0);
+            let accounts = rpc
+                .program_accounts_with_prefix(flint_indexer::decode::FLINT_PROGRAM, &flint_indexer::makers::MAKER_DISCRIMINATOR)
+                .await?;
+            let makers: Vec<_> = accounts.iter().filter_map(|(k, d)| flint_indexer::makers::parse_maker(k, d)).collect();
+            store.upsert_makers(&makers, now_us() / 1_000_000).await?;
+            for m in &makers {
+                println!("maker {:>3}  account {}  admin {}  quoting keys {}", m.maker_id, m.account, m.admin, m.quoting_authorities.len());
+            }
+        }
+        Cmd::Prices { pair } => prices(&store, &pair).await?,
+        Cmd::Markouts { maker, pair, horizons, max_age } => {
+            markouts(&store, maker, pair.as_deref(), &horizons, max_age).await?
+        }
+        Cmd::Check { maker, pair, n } => check(&store, maker, pair.as_deref(), n).await?,
         Cmd::DecodeFile { .. } => unreachable!(),
     }
     Ok(())
@@ -211,6 +259,91 @@ async fn decode(store: &Store, rpc: Arc<Rpc>, limit: i64, workers: usize, keep_r
         errs += c;
     }
     tracing::info!(decoded = ok, new_fills = fills, errors = errs, "decode done");
+    Ok(())
+}
+
+/// Windows closer than this are fetched as one, to save requests.
+const PRICE_JOIN_GAP_S: i64 = 600;
+
+async fn prices(store: &Store, pair: &str) -> Result<()> {
+    let source = PriceSource::for_pair(pair).with_context(|| format!("no price source for {pair}"))?;
+    let max_h = *DEFAULT_HORIZONS.iter().max().unwrap();
+    let fills = store.fills_for(None, Some(pair)).await?;
+    let windows = merge_windows(fills.iter().map(|f| (f.block_time - PRICE_LOOKBACK_S, f.block_time + max_h + 1)).collect());
+    // Join near neighbours so a busy pair costs a handful of requests, not one per fill.
+    let mut joined: Vec<(i64, i64)> = Vec::new();
+    for w in windows {
+        match joined.last_mut() {
+            Some(last) if w.0 - last.1 <= PRICE_JOIN_GAP_S => last.1 = w.1,
+            _ => joined.push(w),
+        }
+    }
+    let binance = Binance::new(BINANCE_DATA_API);
+    for symbol in source.symbols() {
+        let have = store.price_windows(symbol).await?;
+        let todo: Vec<_> = joined.iter().filter(|w| !have.iter().any(|h| h.0 <= w.0 && w.1 <= h.1)).collect();
+        tracing::info!(symbol, windows = joined.len(), to_fetch = todo.len(), "fetching prices");
+        for &&(s, e) in &todo {
+            let trades = binance.agg_trades(symbol, s * 1000, e * 1000 + 999).await?;
+            let points = bucket_last_per_second(&trades);
+            store.save_prices(symbol, (s, e), &points, trades.len()).await?;
+            tracing::info!(symbol, start = s, secs = e - s, trades = trades.len(), seconds_with_trades = points.len(), "saved window");
+        }
+    }
+    Ok(())
+}
+
+fn print_stats(title: &str, stats: &[HorizonStat]) {
+    println!("{title}");
+    println!("  horizon   wtd_bps   mean_bps   fills  skipped   notional_usdc");
+    for s in stats {
+        let f = |v: Option<f64>| v.map(|x| format!("{x:>9.2}")).unwrap_or_else(|| format!("{:>9}", "n/a"));
+        println!("  {:>6}s {} {}  {:>6}  {:>7}  {:>14.2}", s.horizon_s, f(s.bps), f(s.mean_bps), s.fills, s.skipped, s.notional);
+    }
+}
+
+async fn markouts(store: &Store, maker: Option<i64>, pair: Option<&str>, horizons: &[i64], max_age: i64) -> Result<()> {
+    let r = maker_report(store, maker, pair, horizons, max_age).await?;
+    for p in &r.pairs {
+        match &p.source {
+            Some(src) => print_stats(&format!("{}  ({} fills, source {src}, max age {max_age}s)", p.pair, p.fills), &p.stats),
+            None => println!("{}: {} fills, no price source (skipped)", p.pair, p.fills),
+        }
+    }
+    if r.pairs.len() > 1 {
+        print_stats(&format!("overall ({} of {} fills priced, notional weighted)", r.priced_fills, r.fills), &r.overall);
+    }
+    Ok(())
+}
+
+async fn check(store: &Store, maker: Option<i64>, pair: Option<&str>, n: usize) -> Result<()> {
+    let fills = store.fills_for(maker, pair).await?;
+    let step = (fills.len() / n.max(1)).max(1);
+    for f in fills.iter().step_by(step).take(n) {
+        let Some((reference, label)) = reference_for(store, &f.pair, f.block_time - PRICE_LOOKBACK_S, f.block_time + 302).await? else {
+            continue;
+        };
+        println!(
+            "{} #{} maker {} {} side {:+} t={} price {:.6} notional {:.2} ({label})",
+            &f.signature[..12],
+            f.event_index,
+            f.maker_id,
+            f.pair,
+            f.maker_side,
+            f.block_time,
+            f.price(),
+            f.notional()
+        );
+        for h in [0i64, 5, 60] {
+            match reference.at(f.block_time + h) {
+                Some((m, age)) => println!(
+                    "    +{h:>2}s m={m:.6} (age {age}s) markout {:+.2} bps",
+                    flint_indexer::markouts::markout_bps(f.maker_side, f.price(), m)
+                ),
+                None => println!("    +{h:>2}s no price"),
+            }
+        }
+    }
     Ok(())
 }
 
