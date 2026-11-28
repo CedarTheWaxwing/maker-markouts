@@ -1,4 +1,7 @@
-# Shell scripts must keep LF endings to run on macOS, Linux and Git Bash.
-*.sh text eol=lf
-# SQLite snapshot.
+# Keep LF everywhere. sqlx checks migration checksums, so a CRLF checkout of
+# indexer/migrations/*.sql would no longer match the snapshot's records, and
+# shell scripts with CRLF don't run.
+* text=auto eol=lf
 *.db binary
+*.png binary
+*.jpg binary
