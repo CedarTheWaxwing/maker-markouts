@@ -134,14 +134,95 @@ async function get<T>(path: string): Promise<T> {
   return res.json()
 }
 
-export const api = {
+/** `api`: the local Rust API (default). `static`: prebuilt JSON under /data, no server. */
+export const DATA_MODE: 'api' | 'static' = import.meta.env.VITE_DATA_MODE === 'static' ? 'static' : 'api'
+
+export type WindowMeta = { key: string; label: string; start: number | null; end: number; fills: number; makers: number }
+
+export type Meta = {
+  generated_at: string
+  generated_at_unix: number
+  collecting_since: number | null
+  latest_fill: number | null
+  default_window: string
+  windows: WindowMeta[]
+  pairs: string[]
+  horizons: number[]
+}
+
+type MakerAccount = {
+  maker_id: number
+  account: string
+  admin: string
+  withdraw_authority: string
+  quoting_authorities: string[]
+}
+
+type MakerFile = { markouts: MakerReport; pnl: PairPnl[]; fills: FillsResponse }
+
+// Static mode reads one window folder at a time (`30d` or `all`).
+let windowKey = '30d'
+export const setDataWindow = (key: string) => {
+  windowKey = key
+}
+
+const staticCache = new Map<string, Promise<unknown>>()
+function getStatic<T>(path: string): Promise<T> {
+  let p = staticCache.get(path)
+  if (!p) {
+    p = get<T>(`/data/${path}`).catch((e) => {
+      staticCache.delete(path)
+      throw e
+    })
+    staticCache.set(path, p)
+  }
+  return p as Promise<T>
+}
+
+const pairSlug = (pair: string) => pair.replace(/[^A-Za-z0-9.]/g, '_')
+const makerFile = (id: number) => getStatic<MakerFile>(`${windowKey}/maker/${id}.json`)
+
+/** Same matching as the API's /api/lookup, run in the browser against the exported maker accounts. */
+async function lookupStatic(wallet: string): Promise<Lookup> {
+  const w = wallet.trim()
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)) throw new Error("that isn't a Solana address")
+  const accounts = await getStatic<MakerAccount[]>('maker_accounts.json')
+  const makers = accounts
+    .map((m) => {
+      const roles: string[] = []
+      if (m.admin === w) roles.push('admin')
+      if (m.withdraw_authority === w) roles.push('withdraw authority')
+      if (m.quoting_authorities.includes(w)) roles.push('quoting key')
+      if (!roles.length && m.account === w) roles.push('maker account')
+      return { maker_id: m.maker_id, roles }
+    })
+    .filter((m) => m.roles.length > 0)
+  return { wallet: w, makers }
+}
+
+const liveApi = {
   makers: () => get<MakerRow[]>('/api/makers'),
-  markouts: (id: number, pair?: string) =>
-    get<MakerReport>(`/api/makers/${id}/markouts${pair ? `?pair=${encodeURIComponent(pair)}` : ''}`),
+  markouts: (id: number) => get<MakerReport>(`/api/makers/${id}/markouts`),
   fills: (id: number, limit = 50) => get<FillsResponse>(`/api/makers/${id}/fills?limit=${limit}`),
   coverage: () => get<Coverage>('/api/coverage'),
   health: () => get<{ ok: boolean; live: boolean }>('/api/health'),
   pnl: (id: number) => get<PairPnl[]>(`/api/makers/${id}/pnl`),
   chart: (id: number, pair: string) => get<ChartData>(`/api/makers/${id}/chart?pair=${encodeURIComponent(pair)}`),
   lookup: (wallet: string) => get<Lookup>(`/api/lookup/${encodeURIComponent(wallet)}`),
+  meta: async (): Promise<Meta | null> => null,
 }
+
+const staticApi: typeof liveApi = {
+  makers: () => getStatic<MakerRow[]>(`${windowKey}/makers.json`),
+  markouts: (id) => makerFile(id).then((f) => f.markouts),
+  fills: (id) => makerFile(id).then((f) => f.fills),
+  coverage: () => getStatic<Coverage>(`${windowKey}/coverage.json`),
+  // No server, so no live stream.
+  health: async () => ({ ok: true, live: false }),
+  pnl: (id) => makerFile(id).then((f) => f.pnl),
+  chart: (id, pair) => getStatic<ChartData>(`${windowKey}/chart/${id}/${pairSlug(pair)}.json`),
+  lookup: lookupStatic,
+  meta: () => getStatic<Meta>('meta.json'),
+}
+
+export const api = DATA_MODE === 'static' ? staticApi : liveApi

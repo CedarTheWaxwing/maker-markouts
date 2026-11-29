@@ -882,3 +882,21 @@ td.thin {
   opacity: 0.6;
 }
 
+/* Static snapshot line under the masthead. */
+.snapshot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+.snapshot p {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+

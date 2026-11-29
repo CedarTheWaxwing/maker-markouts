@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Coverage, type FillsResponse, type HorizonStat, type MakerReport, type MakerRow } from './api'
-import { bps, count, dateRange, fillTime, horizonLabel, MIN_FILLS, price, tone, usd } from './format'
+import { api, DATA_MODE, setDataWindow, type Coverage, type FillsResponse, type HorizonStat, type MakerReport, type MakerRow, type Meta } from './api'
+import { bps, count, dateRange, shortDate, timeAgo, fillTime, horizonLabel, MIN_FILLS, price, tone, usd } from './format'
 import { LiveFeed } from './LiveFeed'
 import { MarkoutCurve } from './MarkoutCurve'
 import { PnlSection } from './PnlSection'
@@ -36,11 +36,37 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>(() => readStoredTheme())
   const [urlMaker, selectMaker] = useMakerFromUrl()
+  // Static mode: which exported window is shown. In API mode there is one dataset.
+  const [meta, setMeta] = useState<Meta | null>(null)
+  const [range, setRange] = useState<string | null>(null)
+  // Static mode waits for meta.json to say which windows exist before loading any data.
+  const dataKey = DATA_MODE === 'static' ? range : 'api'
 
   useEffect(() => {
     api
+      .meta()
+      .then((m) => {
+        if (!m) return
+        setMeta(m)
+        setDataWindow(m.default_window)
+        setRange(m.default_window)
+      })
+      .catch(() => {})
+  }, [])
+
+  const changeRange = (key: string) => {
+    setDataWindow(key)
+    setRange(key)
+  }
+
+  useEffect(() => {
+    if (dataKey === null) return
+    api
       .makers()
-      .then(setMakers)
+      .then((m) => {
+        setMakers(m)
+        setError(null)
+      })
       .catch((e) => setError(String(e.message ?? e)))
     api
       .coverage()
@@ -50,14 +76,17 @@ export default function App() {
       .health()
       .then((h) => setLiveAvailable(h.live))
       .catch(() => {})
-  }, [])
+  }, [dataKey])
 
   const changeTheme = (next: Theme) => {
     applyTheme(next)
     setTheme(next)
   }
 
-  const selected = urlMaker ?? makers?.[0]?.maker_id ?? null
+  // A static window only has files for its own makers, so fall back to the first one listed.
+  const inList = urlMaker !== null && makers?.some((m) => m.maker_id === urlMaker)
+  const selected =
+    DATA_MODE === 'static' && makers && !inList ? (makers[0]?.maker_id ?? null) : (urlMaker ?? makers?.[0]?.maker_id ?? null)
 
   return (
     <div className="page">
@@ -69,11 +98,12 @@ export default function App() {
         <p>
           Where the price went after each Flint Spot maker's fills. Public Solana data, not affiliated with Flint.
         </p>
+        {DATA_MODE === 'static' && meta && range && <SnapshotBar meta={meta} range={range} onRange={changeRange} />}
       </header>
 
       {error && (
         <p className="error" role="alert">
-          Couldn't load makers: {error}. Check that the API is running.
+          Couldn't load makers: {error}. {DATA_MODE === 'static' ? 'The snapshot may be updating; try again shortly.' : 'Check that the API is running.'}
         </p>
       )}
 
@@ -85,9 +115,9 @@ export default function App() {
         </aside>
         <main>
           {selected !== null ? (
-            <MakerView id={selected} theme={theme} />
+            <MakerView id={selected} theme={theme} dataKey={dataKey ?? ''} />
           ) : (
-            !error && <p className="empty">Loading makers.</p>
+            !error && <p className="empty">{makers && makers.length === 0 ? 'No fills in this window.' : 'Loading makers.'}</p>
           )}
         </main>
       </div>
@@ -135,7 +165,7 @@ function MakerList({
   )
 }
 
-function MakerView({ id, theme }: { id: number; theme: Theme }) {
+function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: string }) {
   const [report, setReport] = useState<MakerReport | null>(null)
   const [fills, setFills] = useState<FillsResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -156,7 +186,7 @@ function MakerView({ id, theme }: { id: number; theme: Theme }) {
     return () => {
       current = false
     }
-  }, [id])
+  }, [id, dataKey])
 
   if (error)
     return (
@@ -193,7 +223,7 @@ function MakerView({ id, theme }: { id: number; theme: Theme }) {
       <MarkoutCurve stats={report.overall} />
 
       {priced.length > 0 ? (
-        <PriceChart maker={report.maker_id} pairs={priced.map((p) => p.pair)} theme={theme} />
+        <PriceChart maker={report.maker_id} pairs={priced.map((p) => p.pair)} theme={theme} dataKey={dataKey} />
       ) : (
         // Keep the section in place for makers with nothing to chart, so the page doesn't jump.
         <section className="block">
@@ -254,7 +284,7 @@ function MakerView({ id, theme }: { id: number; theme: Theme }) {
         )}
       </section>
 
-      <PnlSection maker={id} theme={theme} />
+      <PnlSection maker={id} theme={theme} dataKey={dataKey} />
 
       <section className="block">
         <h3>Latest fills</h3>
@@ -330,7 +360,7 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
   return (
     <footer className="coverage">
       <p>
-        Decoded {count(c.decoded)} of {count(c.listed)} swaps listed by Flint, {range}
+        Decoded {count(c.decoded)} of {count(c.listed)} swaps listed by Flint{range && `, ${range}`}
         {c.pending > 0 && `, ${count(c.pending)} still queued`}
         {c.missing > 0 && `, ${count(c.missing)} unavailable from RPC`}. {count(total)} maker fills, {count(priced)}{' '}
         priced.
@@ -434,6 +464,29 @@ function SizeTable({ report }: { report: MakerReport }) {
       </div>
       <p className="note">Notional weighted, priced pairs only. Grey: fewer than {MIN_FILLS} fills.</p>
     </section>
+  )
+}
+
+const README_URL: string | undefined = import.meta.env.VITE_README_URL
+
+/** Static mode only: what this snapshot covers, how fresh it is, and the window toggle. */
+function SnapshotBar({ meta, range, onRange }: { meta: Meta; range: string; onRange: (key: string) => void }) {
+  const w = meta.windows.find((x) => x.key === range) ?? meta.windows[0]
+  return (
+    <div className="snapshot">
+      <p>
+        Snapshot data: {w.label.toLowerCase()}, {count(w.fills)} fills, updated {timeAgo(meta.generated_at_unix)}.
+        {meta.collecting_since !== null && ` Collecting since ${shortDate(meta.collecting_since)}.`}{' '}
+        {README_URL ? <a href={README_URL}>Run locally for live mode</a> : 'Run locally for live mode.'}
+      </p>
+      <div className="theme-toggle" role="group" aria-label="Data window">
+        {meta.windows.map((x) => (
+          <button key={x.key} type="button" className="theme-btn" aria-pressed={x.key === range} onClick={() => onRange(x.key)}>
+            {x.label}
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }
 

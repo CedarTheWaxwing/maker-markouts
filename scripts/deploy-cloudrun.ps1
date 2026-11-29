@@ -4,12 +4,12 @@
 # Usage:
 #   .\scripts\deploy-cloudrun.ps1 -ProjectId YOUR_GCP_PROJECT
 # Optional:
-#   .\scripts\deploy-cloudrun.ps1 -ProjectId YOUR_GCP_PROJECT -Region us-central1 -Service flint-markouts -Live
+#   .\scripts\deploy-cloudrun.ps1 -ProjectId YOUR_GCP_PROJECT -Region us-central1 -Service maker-markouts -Live
 
 param(
     [Parameter(Mandatory = $true)][string]$ProjectId,
     [string]$Region = "us-central1",
-    [string]$Service = "flint-markouts",
+    [string]$Service = "maker-markouts",
     [string]$Image = "",
     [switch]$Live
 )

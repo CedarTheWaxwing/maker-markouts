@@ -82,7 +82,7 @@ function PnlChart({ row, theme }: { row: PairPnl; theme: string }) {
   )
 }
 
-export function PnlSection({ maker, theme }: { maker: number; theme: string }) {
+export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; theme: string; dataKey?: string }) {
   const [rows, setRows] = useState<PairPnl[] | null>(null)
   const [pair, setPair] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -101,7 +101,7 @@ export function PnlSection({ maker, theme }: { maker: number; theme: string }) {
     return () => {
       current = false
     }
-  }, [maker])
+  }, [maker, dataKey])
 
   if (error) return <p className="error">Couldn't load PnL: {error}</p>
   if (!rows) return <p className="empty">Loading PnL.</p>

@@ -102,8 +102,9 @@ pub async fn maker_report(
     pair: Option<&str>,
     horizons: &[i64],
     max_age_s: i64,
+    since: Option<i64>,
 ) -> Result<MakerReport> {
-    let rows = store.fills_for(maker, pair).await?;
+    let rows = store.fills_for(maker, pair, since).await?;
     let fills = rows.len();
     let notional = rows.iter().map(FillRow::notional).sum();
     let first_ts = rows.first().map(|f| f.block_time);
@@ -187,8 +188,8 @@ pub struct PairPnl {
 }
 
 /// PnL and inventory per pair, inventory starting at zero at the first indexed fill.
-pub async fn maker_pnl(store: &Store, maker: i64, max_points: usize) -> Result<Vec<PairPnl>> {
-    let rows = store.fills_for(Some(maker), None).await?;
+pub async fn maker_pnl(store: &Store, maker: i64, max_points: usize, since: Option<i64>) -> Result<Vec<PairPnl>> {
+    let rows = store.fills_for(Some(maker), None, since).await?;
     let mut out = Vec::new();
     for (label, rows) in group_by_pair(rows) {
         let last = rows.last().unwrap();
@@ -217,7 +218,7 @@ pub async fn maker_pnl(store: &Store, maker: i64, max_points: usize) -> Result<V
             pnl,
         });
     }
-    out.sort_by(|a, b| b.fills.cmp(&a.fills));
+    out.sort_by_key(|p| std::cmp::Reverse(p.fills));
     Ok(out)
 }
 
@@ -240,8 +241,14 @@ pub struct ChartData {
 }
 
 /// Reference price line plus one marker per fill, for one maker and pair.
-pub async fn chart_data(store: &Store, maker: i64, pair: &str, max_fills: usize) -> Result<ChartData> {
-    let mut rows = store.fills_for(Some(maker), Some(pair)).await?;
+pub async fn chart_data(
+    store: &Store,
+    maker: i64,
+    pair: &str,
+    max_fills: usize,
+    since: Option<i64>,
+) -> Result<ChartData> {
+    let mut rows = store.fills_for(Some(maker), Some(pair), since).await?;
     if rows.len() > max_fills {
         rows.drain(..rows.len() - max_fills);
     }
@@ -277,8 +284,9 @@ pub async fn recent_fills(
     horizons: &[i64],
     max_age_s: i64,
     limit: usize,
+    since: Option<i64>,
 ) -> Result<Vec<FillView>> {
-    let mut rows = store.fills_for(maker, pair).await?;
+    let mut rows = store.fills_for(maker, pair, since).await?;
     rows.reverse();
     rows.truncate(limit);
     let max_h = horizons.iter().copied().max().unwrap_or(0);
@@ -314,3 +322,62 @@ pub async fn recent_fills(
     out.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.signature.cmp(&b.signature)).then(a.event_index.cmp(&b.event_index)));
     Ok(out)
 }
+
+/// One row of the maker leaderboard (`/api/makers` and the static `makers.json`).
+#[derive(Debug, Clone, Serialize)]
+pub struct MakerRow {
+    pub maker_id: i64,
+    /// Maker account and admin wallet, when the maker accounts have been fetched.
+    pub account: Option<String>,
+    pub admin: Option<String>,
+    pub fills: usize,
+    pub priced_fills: usize,
+    pub notional: f64,
+    pub first_ts: Option<i64>,
+    pub last_ts: Option<i64>,
+    pub pairs: Vec<String>,
+    pub horizons: Vec<i64>,
+    /// Notional weighted markout per default horizon, across priced pairs.
+    pub markouts: Vec<Option<f64>>,
+}
+
+/// The maker leaderboard, sorted by notional, for fills at or after `since`.
+pub async fn maker_rows(store: &Store, since: Option<i64>) -> Result<Vec<MakerRow>> {
+    use crate::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
+    let accounts = store.maker_accounts().await?;
+    let mut rows = Vec::new();
+    for (maker_id, _, _) in store.maker_summary(since).await? {
+        let r = maker_report(store, Some(maker_id), None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, since).await?;
+        let acct = accounts.iter().find(|a| a.maker_id as i64 == maker_id);
+        rows.push(MakerRow {
+            maker_id,
+            account: acct.map(|a| a.account.clone()),
+            admin: acct.map(|a| a.admin.clone()),
+            fills: r.fills,
+            priced_fills: r.priced_fills,
+            notional: r.notional,
+            first_ts: r.first_ts,
+            last_ts: r.last_ts,
+            pairs: r.pairs.iter().map(|p| p.pair.clone()).collect(),
+            horizons: r.horizons.clone(),
+            markouts: r.overall.iter().map(|h| h.bps).collect(),
+        });
+    }
+    Ok(rows)
+}
+
+/// Coverage for `/api/coverage` and the static `coverage.json`.
+pub async fn coverage_json(store: &Store, since: Option<i64>) -> Result<serde_json::Value> {
+    let c = store.coverage(since).await?;
+    let pairs: Vec<serde_json::Value> = store
+        .fills_by_pair(since)
+        .await?
+        .into_iter()
+        .map(|(pair, fills, notional)| {
+            let source = PriceSource::for_pair(&pair).map(|p| p.label());
+            serde_json::json!({ "pair": pair, "fills": fills, "notional": notional, "source": source })
+        })
+        .collect();
+    Ok(serde_json::json!({ "indexing": c, "pairs": pairs }))
+}
+

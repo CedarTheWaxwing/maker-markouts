@@ -246,17 +246,26 @@ impl Store {
         Ok(())
     }
 
-    pub async fn coverage(&self) -> Result<Coverage> {
+    /// Indexing counts, limited to fills at or after `since` (unix seconds) when given.
+    pub async fn coverage(&self, since: Option<i64>) -> Result<Coverage> {
+        let since_us = since.map(|s| s * 1_000_000);
         let r = sqlx::query(
             "SELECT count(*),
                     sum(status = 'decoded'), sum(status = 'pending'), sum(status = 'missing'), sum(status = 'failed'),
                     min(ts_us), max(ts_us)
-             FROM fill_queue",
+             FROM fill_queue WHERE (?1 IS NULL OR ts_us >= ?1)",
         )
+        .bind(since_us)
         .fetch_one(&self.pool)
         .await?;
-        let api_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM api_fills").fetch_one(&self.pool).await?;
-        let fills: i64 = sqlx::query_scalar("SELECT count(*) FROM fills").fetch_one(&self.pool).await?;
+        let api_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM api_fills WHERE (?1 IS NULL OR ts_us >= ?1)")
+            .bind(since_us)
+            .fetch_one(&self.pool)
+            .await?;
+        let fills: i64 = sqlx::query_scalar("SELECT count(*) FROM fills WHERE (?1 IS NULL OR block_time >= ?1)")
+            .bind(since)
+            .fetch_one(&self.pool)
+            .await?;
         Ok(Coverage {
             listed: r.get(0),
             decoded: r.get::<Option<i64>, _>(1).unwrap_or(0),
@@ -270,8 +279,8 @@ impl Store {
         })
     }
 
-    /// Decoded fills with pair label and decimals, oldest first.
-    pub async fn fills_for(&self, maker: Option<i64>, pair: Option<&str>) -> Result<Vec<FillRow>> {
+    /// Decoded fills with pair label and decimals, oldest first, optionally from `since` (unix seconds).
+    pub async fn fills_for(&self, maker: Option<i64>, pair: Option<&str>, since: Option<i64>) -> Result<Vec<FillRow>> {
         let rows = sqlx::query(
             "SELECT f.signature, f.event_index, f.block_time, f.maker_id, p.label, f.maker_side,
                     f.base_atoms, f.quote_atoms, b.decimals, q.decimals
@@ -282,10 +291,12 @@ impl Store {
              WHERE f.block_time IS NOT NULL
                AND (?1 IS NULL OR f.maker_id = ?1)
                AND (?2 IS NULL OR p.label = ?2)
+               AND (?3 IS NULL OR f.block_time >= ?3)
              ORDER BY f.block_time, f.signature, f.event_index",
         )
         .bind(maker)
         .bind(pair)
+        .bind(since)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -346,12 +357,14 @@ impl Store {
     }
 
     /// Decoded fills per pair: (pair, fills, notional in USDC).
-    pub async fn fills_by_pair(&self) -> Result<Vec<(String, i64, f64)>> {
+    pub async fn fills_by_pair(&self, since: Option<i64>) -> Result<Vec<(String, i64, f64)>> {
         let rows = sqlx::query(
             "SELECT p.label, count(*), sum(f.quote_atoms) / 1e6
              FROM fills f JOIN pairs p ON p.base_id = f.base_spot AND p.quote_id = f.quote_spot
-             GROUP BY p.label ORDER BY count(*) DESC",
+             WHERE (?1 IS NULL OR f.block_time >= ?1)
+             GROUP BY p.label ORDER BY count(*) DESC, p.label",
         )
+        .bind(since)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
@@ -419,11 +432,29 @@ impl Store {
             .collect())
     }
 
+    /// Every pair label Flint lists, alphabetically.
+    pub async fn pair_labels(&self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar("SELECT label FROM pairs ORDER BY label").fetch_all(&self.pool).await?)
+    }
+
+    /// Block time of the oldest decoded fill (unix seconds).
+    pub async fn earliest_fill_ts(&self) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar("SELECT min(block_time) FROM fills").fetch_one(&self.pool).await?)
+    }
+
+    /// Block time of the newest decoded fill (unix seconds).
+    pub async fn latest_fill_ts(&self) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar("SELECT max(block_time) FROM fills").fetch_one(&self.pool).await?)
+    }
+
     /// (maker_id, fills, notional in quote atoms) per maker.
-    pub async fn maker_summary(&self) -> Result<Vec<(i64, i64, i64)>> {
+    pub async fn maker_summary(&self, since: Option<i64>) -> Result<Vec<(i64, i64, i64)>> {
         let rows = sqlx::query(
-            "SELECT maker_id, count(*), sum(quote_atoms) FROM fills GROUP BY maker_id ORDER BY sum(quote_atoms) DESC",
+            "SELECT maker_id, count(*), sum(quote_atoms) FROM fills
+             WHERE (?1 IS NULL OR block_time >= ?1)
+             GROUP BY maker_id ORDER BY sum(quote_atoms) DESC, maker_id",
         )
+        .bind(since)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())

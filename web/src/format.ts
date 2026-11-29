@@ -56,3 +56,18 @@ export function tone(v: number | null | undefined, epsilon = 0.005): 'good' | 'b
   if (v === null || v === undefined || Math.abs(v) < epsilon) return 'flat'
   return v > 0 ? 'good' : 'bad'
 }
+
+export function shortDate(ts: number): string {
+  return day.format(ts * 1000)
+}
+
+/** "3 minutes ago", "5 hours ago", "2 days ago". */
+export function timeAgo(ts: number, now = Date.now() / 1000): string {
+  const s = Math.max(0, now - ts)
+  const unit = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'} ago`
+  if (s < 60) return 'just now'
+  if (s < 3600) return unit(Math.floor(s / 60), 'minute')
+  if (s < 86400) return unit(Math.floor(s / 3600), 'hour')
+  return unit(Math.floor(s / 86400), 'day')
+}
+

@@ -2,6 +2,14 @@
 
 Where the price went after each Flint Spot market maker's fills: a markout curve per maker, fills on a price chart, PnL and inventory, all decoded from public Solana data.
 
+**Live demo:** _link coming_
+
+**60 second video:** _link coming_
+
+**Headline:** maker 9's small fills keep earning after the trade, but its $100 to $1k fills give their edge back within 30 seconds: larger takers tend to know where the price is going.
+
+**Data:** the hosted page is a static snapshot refreshed daily at 06:00 UTC. It shows the last 30 days by default, with an "All history" toggle for everything collected so far. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
+
 Built as a portfolio piece for the Flint Labs full stack engineer role. **Not affiliated with Flint Labs.**
 
 ![Maker 9's markout curve and price chart](docs/screenshot.png)
@@ -10,7 +18,7 @@ Built as a portfolio piece for the Flint Labs full stack engineer role. **Not af
 
 Over 7 days of ORCA/USDC (nearly 4,000 fills), maker 9 earns spread: **+6.2 bps** at the fill and **+5.3 bps** a minute later, notional weighted. The plain average per fill is far higher (+11.7 and +24.0 bps), so its small fills do well and its large fills do noticeably worse. Split by size, fills under $100 earn about +7 to +9 bps at the fill and +23 to +34 bps a minute later, while fills of $100 to $1k start at +7.5 bps and fall to about zero within 30 seconds: larger takers tend to know where the price is going. Maker 5 on WSOL/USDC sits at about **−2 bps** at every horizon, which looks like a steady pricing offset rather than adverse selection.
 
-## Run it
+## Run locally (live mode)
 
 Needs [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 20 or later. The repo includes a 12 MB snapshot of the indexed data (`data/flint.db`), so there is nothing to backfill.
 
@@ -66,6 +74,32 @@ markout(Δ) = s × (m(t + Δ) − p) / p × 10,000   (bps)
 ```
 
 Positive means the price moved the maker's way. `m(t)` is the last Binance trade in the latest second at or before `t`, not a true mid; prices older than 60 seconds are not used. Fill times are Solana block times (1 second).
+
+## Hosted snapshot (static mode)
+
+The page can also run with no server: `flint-indexer export` updates the database incrementally (new pairs, new fill signatures, decoding, maker accounts, Binance prices), then writes the same JSON the API serves into `web/public/data`. The page built with `VITE_DATA_MODE=static` reads those files instead of calling the API. Live mode is off there, wallet lookup works from the exported maker accounts, and a line under the title says how fresh the data is.
+
+```powershell
+cd indexer
+cargo run --release --bin flint-indexer -- export --days 30 --out ../web/public/data
+cd ../web
+$env:VITE_DATA_MODE = "static"; npm run build    # dist/ is the whole site
+```
+
+Output: `meta.json`, `maker_accounts.json`, then per window (`30d`, `all`): `makers.json`, `coverage.json`, `maker/<id>.json` (markouts, size buckets, PnL, inventory, recent fills) and `chart/<id>/<pair>.json`. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
+
+### Daily refresh on GitHub Actions and Cloudflare Pages (free)
+
+`.github/workflows/snapshot.yml` runs daily at 06:00 UTC (and on demand). It restores the database from the Actions cache, runs the export, saves the database under a new cache key, builds the page in static mode and deploys `web/dist` to Cloudflare Pages. If anything fails, nothing is deployed and the previous snapshot stays live. If the cache is gone (first run, or unused for 7 days), it starts from the committed `data/flint.db` and catches up; tick **fresh** when running it manually to test that path.
+
+One time setup:
+
+1. **Solana RPC.** Create a free key at [Helius](https://www.helius.dev). The public RPC is too slow for daily catch up.
+2. **Cloudflare.** In the dashboard: Workers & Pages, Create, Pages, Upload assets, and name the project `maker-markouts` (upload any placeholder file once; the workflow replaces it). Then My Profile, API Tokens, Create Token, with the **Cloudflare Pages: Edit** permission. Note your Account ID from the Workers & Pages overview.
+3. **GitHub.** In the repo: Settings, Secrets and variables, Actions, and add three repository secrets: `SOLANA_RPC_URL` (the Helius URL with its key), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. If the Pages project has another name, add a repository variable `CF_PAGES_PROJECT`.
+4. **First run.** Actions, Daily snapshot, Run workflow. The first catch up decodes at most 20,000 transactions per run, so a full 30 days across every pair can take a few daily runs.
+
+Costs stay at zero: Actions minutes are free for public repos (2,000 a month for private; a run takes roughly 5 to 15 minutes), Cloudflare Pages' free plan has unlimited bandwidth and 500 deploys a month, and the Helius free tier covers the daily volume. Secrets are only read from GitHub secrets; the indexer never prints the RPC URL.
 
 ## Working on it
 

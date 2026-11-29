@@ -70,7 +70,7 @@ pub async fn run(store: Store, rpc: Rpc, tx: broadcast::Sender<LiveFill>) {
 }
 
 async fn follow(store: &Store, rpc: &Rpc, tx: &broadcast::Sender<LiveFill>) -> Result<()> {
-    let http = reqwest::Client::builder().user_agent("flint-markouts/0.1").build()?;
+    let http = reqwest::Client::builder().user_agent("maker-markouts/0.1").build()?;
     let payload = SubscribeFillsRequest {}.encode_to_vec();
     let mut body = vec![0u8];
     body.extend_from_slice(&(payload.len() as u32).to_be_bytes());

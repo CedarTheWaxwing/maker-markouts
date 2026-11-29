@@ -14,3 +14,8 @@ dist/
 *.db-wal
 data/*
 !data/flint.db
+
+# Static snapshot output (deployed by the workflow, never committed) and the
+# export's temp folders.
+web/public/data/
+web/public/.data.*

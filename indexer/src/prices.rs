@@ -102,7 +102,7 @@ impl Binance {
     pub fn new(base: impl Into<String>) -> Self {
         Self {
             http: reqwest::Client::builder()
-                .user_agent("flint-markouts/0.1")
+                .user_agent("maker-markouts/0.1")
                 .timeout(Duration::from_secs(30))
                 .build()
                 .expect("http client"),
@@ -135,7 +135,7 @@ impl Binance {
                 page = self
                     .get(&format!("{}/api/v3/aggTrades?symbol={symbol}&fromId={next}&limit=1000", self.base))
                     .await?;
-                if page.first().map_or(true, |t| t.time_ms > step_end) {
+                if page.first().is_none_or(|t| t.time_ms > step_end) {
                     break;
                 }
             }

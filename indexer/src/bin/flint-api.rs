@@ -26,8 +26,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use flint_indexer::live::LiveFill;
 use flint_indexer::makers::roles_of;
 use flint_indexer::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
-use flint_indexer::prices::PriceSource;
-use flint_indexer::report::{chart_data, maker_pnl, maker_report, recent_fills};
+use flint_indexer::report::{chart_data, coverage_json, maker_pnl, maker_report, maker_rows, recent_fills};
 use flint_indexer::rpc::{Rpc, PUBLIC_MAINNET_RPC};
 use flint_indexer::store::Store;
 use tokio::sync::broadcast;
@@ -126,48 +125,9 @@ async fn health(State(s): State<AppState>) -> Json<Value> {
     Json(json!({ "ok": true, "live": s.live.is_some() }))
 }
 
-#[derive(Serialize)]
-struct MakerRow {
-    maker_id: i64,
-    /// Maker account and admin wallet, when the maker accounts have been fetched.
-    account: Option<String>,
-    admin: Option<String>,
-    fills: usize,
-    priced_fills: usize,
-    notional: f64,
-    first_ts: Option<i64>,
-    last_ts: Option<i64>,
-    pairs: Vec<String>,
-    horizons: Vec<i64>,
-    /// Notional weighted markout per default horizon, across priced pairs.
-    markouts: Vec<Option<f64>>,
-}
-
 async fn makers(State(s): State<AppState>) -> ApiResult {
     let store = s.store.clone();
-    s.cached("makers".into(), || async move {
-        let accounts = store.maker_accounts().await?;
-        let mut rows = Vec::new();
-        for (maker_id, _, _) in store.maker_summary().await? {
-            let r = maker_report(&store, Some(maker_id), None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S).await?;
-            let acct = accounts.iter().find(|a| a.maker_id as i64 == maker_id);
-            rows.push(MakerRow {
-                maker_id,
-                account: acct.map(|a| a.account.clone()),
-                admin: acct.map(|a| a.admin.clone()),
-                fills: r.fills,
-                priced_fills: r.priced_fills,
-                notional: r.notional,
-                first_ts: r.first_ts,
-                last_ts: r.last_ts,
-                pairs: r.pairs.iter().map(|p| p.pair.clone()).collect(),
-                horizons: r.horizons.clone(),
-                markouts: r.overall.iter().map(|h| h.bps).collect(),
-            });
-        }
-        Ok(rows)
-    })
-    .await
+    s.cached("makers".into(), || async move { maker_rows(&store, None).await }).await
 }
 
 async fn maker_markouts(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<MarkoutQuery>) -> ApiResult {
@@ -176,7 +136,7 @@ async fn maker_markouts(State(s): State<AppState>, Path(id): Path<i64>, Query(q)
     check_pair(&q.pair)?;
     let key = format!("markouts:{id}:{horizons:?}:{max_age}:{:?}", q.pair);
     let store = s.store.clone();
-    s.cached(key, || async move { maker_report(&store, Some(id), q.pair.as_deref(), &horizons, max_age).await })
+    s.cached(key, || async move { maker_report(&store, Some(id), q.pair.as_deref(), &horizons, max_age, None).await })
         .await
 }
 
@@ -188,7 +148,7 @@ async fn maker_fills(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Q
     let key = format!("fills:{id}:{horizons:?}:{max_age}:{limit}:{:?}", q.pair);
     let store = s.store.clone();
     s.cached(key, || async move {
-        let fills = recent_fills(&store, Some(id), q.pair.as_deref(), &horizons, max_age, limit).await?;
+        let fills = recent_fills(&store, Some(id), q.pair.as_deref(), &horizons, max_age, limit, None).await?;
         anyhow::Ok(json!({ "horizons": horizons, "max_age_s": max_age, "fills": fills }))
     })
     .await
@@ -196,7 +156,7 @@ async fn maker_fills(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Q
 
 async fn maker_pnl_route(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
     let store = s.store.clone();
-    s.cached(format!("pnl:{id}"), || async move { maker_pnl(&store, id, 800).await }).await
+    s.cached(format!("pnl:{id}"), || async move { maker_pnl(&store, id, 800, None).await }).await
 }
 
 #[derive(Deserialize)]
@@ -210,7 +170,7 @@ async fn maker_chart(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Q
         return Err(ApiError(StatusCode::BAD_REQUEST, "pair is required".into()));
     };
     let store = s.store.clone();
-    s.cached(format!("chart:{id}:{pair}"), || async move { chart_data(&store, id, &pair, 3000).await }).await
+    s.cached(format!("chart:{id}:{pair}"), || async move { chart_data(&store, id, &pair, 3000, None).await }).await
 }
 
 async fn lookup(State(s): State<AppState>, Path(wallet): Path<String>) -> ApiResult {
@@ -255,20 +215,7 @@ async fn live_route(State(s): State<AppState>) -> Result<Sse<impl tokio_stream::
 
 async fn coverage(State(s): State<AppState>) -> ApiResult {
     let store = s.store.clone();
-    s.cached("coverage".into(), || async move {
-        let c = store.coverage().await?;
-        let pairs: Vec<Value> = store
-            .fills_by_pair()
-            .await?
-            .into_iter()
-            .map(|(pair, fills, notional)| {
-                let source = PriceSource::for_pair(&pair).map(|p| p.label());
-                json!({ "pair": pair, "fills": fills, "notional": notional, "source": source })
-            })
-            .collect();
-        anyhow::Ok(json!({ "indexing": c, "pairs": pairs }))
-    })
-    .await
+    s.cached("coverage".into(), || async move { coverage_json(&store, None).await }).await
 }
 
 #[tokio::main]

@@ -21,7 +21,17 @@ function merge(fills: ChartData['fills'], side: 1 | -1) {
     .map(([t, e]) => ({ time: t as UTCTimestamp, value: e.q / e.n }))
 }
 
-export function PriceChart({ maker, pairs, theme }: { maker: number; pairs: string[]; theme: string }) {
+export function PriceChart({
+  maker,
+  pairs,
+  theme,
+  dataKey = '',
+}: {
+  maker: number
+  pairs: string[]
+  theme: string
+  dataKey?: string
+}) {
   const [chosen, setPair] = useState(pairs[0])
   // A newly selected maker may not trade the pair chosen for the last one.
   const pair = pairs.includes(chosen) ? chosen : pairs[0]
@@ -39,7 +49,7 @@ export function PriceChart({ maker, pairs, theme }: { maker: number; pairs: stri
     return () => {
       current = false
     }
-  }, [maker, pair])
+  }, [maker, pair, dataKey])
 
   useEffect(() => {
     if (!data || !box.current) return

@@ -24,7 +24,7 @@ impl Rpc {
     pub fn new(url: impl Into<String>, rps: f64) -> Self {
         Self {
             http: reqwest::Client::builder()
-                .user_agent("flint-markouts/0.1")
+                .user_agent("maker-markouts/0.1")
                 .timeout(Duration::from_secs(30))
                 .build()
                 .expect("http client"),
@@ -63,14 +63,15 @@ impl Rpc {
                     wait
                 }
                 Ok(r) => {
-                    let v: Value = r.json().await.context("rpc json")?;
+                    // Never let the URL (which can hold an API key) into errors or logs.
+                    let v: Value = r.json().await.map_err(|e| anyhow::anyhow!("rpc json: {}", e.without_url()))?;
                     if let Some(err) = v.get("error") {
                         bail!("{method}: {err}");
                     }
                     return Ok(v.get("result").cloned().unwrap_or(Value::Null));
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, method, attempt, "rpc request failed");
+                    tracing::warn!(error = %e.without_url(), method, attempt, "rpc request failed");
                     None
                 }
             };

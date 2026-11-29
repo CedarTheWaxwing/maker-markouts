@@ -128,7 +128,7 @@ impl FlintApi {
     pub fn new(base: impl Into<String>) -> Self {
         Self {
             http: reqwest::Client::builder()
-                .user_agent("flint-markouts/0.1")
+                .user_agent("maker-markouts/0.1")
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .expect("http client"),

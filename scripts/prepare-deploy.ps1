@@ -52,4 +52,4 @@ npm run build
 Pop-Location
 
 $size = (Get-Item $dest).Length
-Write-Host ("Ready. data/flint.db is {0:N1} MB. Next: docker build -t flint-markouts ." -f ($size / 1MB))
+Write-Host ("Ready. data/flint.db is {0:N1} MB. Next: docker build -t maker-markouts ." -f ($size / 1MB))

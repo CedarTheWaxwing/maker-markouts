@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use flint_indexer::decode::{decode_transaction, parse_rpc_json};
+use flint_indexer::export::{write_snapshot, ExportOptions};
 use flint_indexer::flint_api::{FlintApi, MAINNET_API, MAX_FILLS_PER_CALL};
 use flint_indexer::markouts::{HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
 use flint_indexer::report::{maker_report, reference_for, PRICE_LOOKBACK_S};
@@ -18,8 +19,8 @@ struct Cli {
     /// SQLite database URL.
     #[arg(long, env = "DATABASE_URL", default_value = "sqlite://data/flint.db")]
     db: String,
-    /// Solana RPC URL.
-    #[arg(long, env = "SOLANA_RPC_URL", default_value = PUBLIC_MAINNET_RPC)]
+    /// Solana RPC URL. Can hold an API key, so its value is never shown in help.
+    #[arg(long, env = "SOLANA_RPC_URL", default_value = PUBLIC_MAINNET_RPC, hide_env_values = true, hide_default_value = true)]
     rpc: String,
     /// Flint public API base URL.
     #[arg(long, env = "FLINT_API_URL", default_value = MAINNET_API)]
@@ -95,6 +96,27 @@ enum Cmd {
     Makers,
     /// Print coverage and per maker totals.
     Stats,
+    /// Update the database incrementally, then write the static JSON snapshot.
+    Export {
+        /// Rolling window shown by default on the static page, in days. Also how far back new pairs are listed.
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+        /// Output folder (replaced atomically).
+        #[arg(long, default_value = "../web/public/data")]
+        out: std::path::PathBuf,
+        /// Comma separated pairs to index (default: every pair Flint lists).
+        #[arg(long, value_delimiter = ',')]
+        pairs: Option<Vec<String>>,
+        /// Most transactions to decode this run.
+        #[arg(long, default_value_t = 50_000)]
+        max_decode: i64,
+        /// RPC requests per second.
+        #[arg(long, default_value_t = 3.0)]
+        rps: f64,
+        /// Skip indexing and only write the snapshot from the database as it is.
+        #[arg(long)]
+        no_index: bool,
+    },
     /// Decode a saved getTransaction JSON file and print the result.
     DecodeFile { path: String },
 }
@@ -133,13 +155,23 @@ async fn main() -> Result<()> {
             stats(&store).await?;
         }
         Cmd::Stats => stats(&store).await?,
+        Cmd::Export { days, out, pairs, max_decode, rps, no_index } => {
+            if !no_index {
+                update(&store, &api, &cli.rpc, days, pairs, max_decode, rps).await?;
+            }
+            let opts = ExportOptions { days, out: out.clone(), now: now_us() / 1_000_000 };
+            let s = write_snapshot(&store, &opts).await.context("write snapshot")?;
+            tracing::info!(
+                out = %out.display(),
+                files = s.files,
+                kib = s.bytes / 1024,
+                largest = %s.largest.0,
+                largest_kib = s.largest.1 / 1024,
+                "snapshot written"
+            );
+        }
         Cmd::Makers => {
-            let rpc = Rpc::new(&cli.rpc, 2.0);
-            let accounts = rpc
-                .program_accounts_with_prefix(flint_indexer::decode::FLINT_PROGRAM, &flint_indexer::makers::MAKER_DISCRIMINATOR)
-                .await?;
-            let makers: Vec<_> = accounts.iter().filter_map(|(k, d)| flint_indexer::makers::parse_maker(k, d)).collect();
-            store.upsert_makers(&makers, now_us() / 1_000_000).await?;
+            let makers = refresh_makers(&store, &Rpc::new(&cli.rpc, 2.0)).await?;
             for m in &makers {
                 println!("maker {:>3}  account {}  admin {}  quoting keys {}", m.maker_id, m.account, m.admin, m.quoting_authorities.len());
             }
@@ -150,6 +182,55 @@ async fn main() -> Result<()> {
         }
         Cmd::Check { maker, pair, n } => check(&store, maker, pair.as_deref(), n).await?,
         Cmd::DecodeFile { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
+async fn refresh_makers(store: &Store, rpc: &Rpc) -> Result<Vec<flint_indexer::makers::MakerAccount>> {
+    let accounts = rpc
+        .program_accounts_with_prefix(flint_indexer::decode::FLINT_PROGRAM, &flint_indexer::makers::MAKER_DISCRIMINATOR)
+        .await?;
+    let makers: Vec<_> = accounts.iter().filter_map(|(k, d)| flint_indexer::makers::parse_maker(k, d)).collect();
+    store.upsert_makers(&makers, now_us() / 1_000_000).await?;
+    Ok(makers)
+}
+
+/// The incremental update behind `export`: pairs, new fill signatures, decoding,
+/// maker accounts and reference prices. Each step only fetches what's new.
+async fn update(
+    store: &Store,
+    api: &FlintApi,
+    rpc_url: &str,
+    days: u32,
+    pairs_arg: Option<Vec<String>>,
+    max_decode: i64,
+    rps: f64,
+) -> Result<()> {
+    pairs(store, api).await.context("list pairs")?;
+    let strict = pairs_arg.is_some();
+    let targets = match pairs_arg {
+        Some(p) => p,
+        None => store.pair_labels().await?,
+    };
+    let mut failed = Vec::new();
+    for pair in &targets {
+        if let Err(e) = list(store, api, pair, days as f64).await {
+            tracing::warn!(pair, error = %e, "listing failed");
+            failed.push(pair.clone());
+        }
+    }
+    // A named pair must work; across every pair, tolerate a few odd ones.
+    if (strict && !failed.is_empty()) || failed.len() * 10 > targets.len() {
+        bail!("listing failed for {} of {} pairs: {}", failed.len(), targets.len(), failed.join(", "));
+    }
+    decode(store, Arc::new(Rpc::new(rpc_url, rps)), max_decode, 4, false).await.context("decode")?;
+    if let Err(e) = refresh_makers(store, &Rpc::new(rpc_url, rps)).await {
+        tracing::warn!(error = %e, "maker accounts not refreshed, keeping the stored ones");
+    }
+    for (label, _, _) in store.fills_by_pair(None).await? {
+        if PriceSource::for_pair(&label).is_some() {
+            prices(store, &label).await.with_context(|| format!("prices for {label}"))?;
+        }
     }
     Ok(())
 }
@@ -268,7 +349,7 @@ const PRICE_JOIN_GAP_S: i64 = 600;
 async fn prices(store: &Store, pair: &str) -> Result<()> {
     let source = PriceSource::for_pair(pair).with_context(|| format!("no price source for {pair}"))?;
     let max_h = *DEFAULT_HORIZONS.iter().max().unwrap();
-    let fills = store.fills_for(None, Some(pair)).await?;
+    let fills = store.fills_for(None, Some(pair), None).await?;
     let windows = merge_windows(fills.iter().map(|f| (f.block_time - PRICE_LOOKBACK_S, f.block_time + max_h + 1)).collect());
     // Join near neighbours so a busy pair costs a handful of requests, not one per fill.
     let mut joined: Vec<(i64, i64)> = Vec::new();
@@ -303,7 +384,7 @@ fn print_stats(title: &str, stats: &[HorizonStat]) {
 }
 
 async fn markouts(store: &Store, maker: Option<i64>, pair: Option<&str>, horizons: &[i64], max_age: i64) -> Result<()> {
-    let r = maker_report(store, maker, pair, horizons, max_age).await?;
+    let r = maker_report(store, maker, pair, horizons, max_age, None).await?;
     for p in &r.pairs {
         match &p.source {
             Some(src) => print_stats(&format!("{}  ({} fills, source {src}, max age {max_age}s)", p.pair, p.fills), &p.stats),
@@ -320,7 +401,7 @@ async fn markouts(store: &Store, maker: Option<i64>, pair: Option<&str>, horizon
 }
 
 async fn check(store: &Store, maker: Option<i64>, pair: Option<&str>, n: usize) -> Result<()> {
-    let fills = store.fills_for(maker, pair).await?;
+    let fills = store.fills_for(maker, pair, None).await?;
     let step = (fills.len() / n.max(1)).max(1);
     for f in fills.iter().step_by(step).take(n) {
         let Some((reference, label)) = reference_for(store, &f.pair, f.block_time - PRICE_LOOKBACK_S, f.block_time + 302).await? else {
@@ -351,7 +432,7 @@ async fn check(store: &Store, maker: Option<i64>, pair: Option<&str>, n: usize) 
 }
 
 async fn stats(store: &Store) -> Result<()> {
-    let c = store.coverage().await?;
+    let c = store.coverage(None).await?;
     let fmt = |us: Option<i64>| {
         us.map(|u| format!("{}s", u / 1_000_000)).unwrap_or_else(|| "none".into())
     };
@@ -362,7 +443,7 @@ async fn stats(store: &Store) -> Result<()> {
     println!("api fill rows {} | decoded maker fills {}", c.api_rows, c.fills);
     println!("time range {} to {} (unix)", fmt(c.oldest_us), fmt(c.newest_us));
     println!("maker  fills  notional_usdc");
-    for (maker, n, quote_atoms) in store.maker_summary().await? {
+    for (maker, n, quote_atoms) in store.maker_summary(None).await? {
         println!("{maker:>5}  {n:>5}  {:>12.2}", quote_atoms as f64 / 1e6);
     }
     Ok(())
