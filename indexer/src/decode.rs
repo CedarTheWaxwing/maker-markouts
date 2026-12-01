@@ -32,38 +32,48 @@ pub struct MakerFill {
     pub maker_buy_spot: u16,
     /// Spot the maker gave up.
     pub maker_sell_spot: u16,
-    pub base_atoms: u64,
-    pub quote_atoms: u64,
+    /// Atoms of `maker_buy_spot` the maker received.
+    pub buy_atoms: u64,
+    /// Atoms of `maker_sell_spot` the maker gave up.
+    pub sell_atoms: u64,
     pub trade_idx: u32,
 }
 
 impl MakerFill {
-    /// The non quote spot of this fill (the asset that was traded).
-    pub fn base_spot(&self) -> u16 {
-        if self.maker_buy_spot == QUOTE_SPOT {
-            self.maker_sell_spot
-        } else {
-            self.maker_buy_spot
-        }
-    }
-
-    /// +1 when the maker bought the base asset, -1 when the maker sold it.
-    pub fn maker_side(&self) -> i8 {
-        if self.maker_buy_spot == self.base_spot() {
-            1
-        } else {
-            -1
-        }
-    }
-
-    /// Atoms of `spot` moved in this fill.
+    /// Atoms of `spot` moved in this fill (0 when the fill does not touch it).
     pub fn atoms_of(&self, spot: u16) -> u64 {
-        if spot == QUOTE_SPOT {
-            self.quote_atoms
+        if spot == self.maker_buy_spot {
+            self.buy_atoms
+        } else if spot == self.maker_sell_spot {
+            self.sell_atoms
         } else {
-            self.base_atoms
+            0
         }
     }
+
+    /// This fill seen from a pair with base spot `base`: (maker side, base atoms,
+    /// quote atoms). Side is +1 when the maker bought the base asset.
+    pub fn oriented(&self, base: u16) -> (i8, u64, u64) {
+        if self.maker_buy_spot == base {
+            (1, self.buy_atoms, self.sell_atoms)
+        } else {
+            (-1, self.sell_atoms, self.buy_atoms)
+        }
+    }
+}
+
+/// A match event before its two amounts are tied to spots. The event carries
+/// them as "base" and "quote" atoms, but which spot is which depends on the
+/// pair (USDC pairs and cross pairs differ), so they are resolved against the
+/// settlement events of the same transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawMatch {
+    maker_id: u16,
+    maker_buy_spot: u16,
+    maker_sell_spot: u16,
+    atoms_a: u64,
+    atoms_b: u64,
+    trade_idx: u32,
 }
 
 /// Taker side totals for one swap.
@@ -99,6 +109,8 @@ pub struct DecodedTx {
     pub swaps: Vec<SwapSummary>,
     /// Event kinds seen but not decoded, for coverage reporting.
     pub skipped_kinds: Vec<u32>,
+    /// Match events whose amounts could not be tied to spots (left out of `fills`).
+    pub unresolved_matches: u32,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -201,6 +213,7 @@ pub fn decode_transaction(tx: &RpcTransaction) -> Result<DecodedTx, DecodeError>
         return Ok(out);
     }
 
+    let mut raw = Vec::new();
     for group in tx.meta.inner_instructions.iter().flatten() {
         for ix in &group.instructions {
             let program = keys
@@ -213,15 +226,67 @@ pub fn decode_transaction(tx: &RpcTransaction) -> Result<DecodedTx, DecodeError>
                 .into_vec()
                 .map_err(|_| DecodeError::Base58)?;
             if data.first() == Some(&TAG_EVENT_LOG) {
-                decode_event_log(&data, &mut out)?;
+                decode_event_log(&data, &mut out, &mut raw)?;
             }
         }
     }
+    resolve_matches(raw, &mut out);
     Ok(out)
 }
 
+/// Tie each match's two amounts to the maker's buy and sell spots.
+///
+/// Matches are grouped by (maker, buy spot, sell spot); each group sums to one
+/// settlement event, which reports atoms per spot. The group's order is the
+/// one under which its sums equal the settlement. Without a settlement, a USDC
+/// pair falls back to the order seen on every USDC fill so far (non USDC
+/// amount first); a cross pair is left unresolved rather than guessed.
+fn resolve_matches(raw: Vec<RawMatch>, out: &mut DecodedTx) {
+    use std::collections::HashMap;
+    let mut sums: HashMap<(u16, u16, u16), (u64, u64)> = HashMap::new();
+    for m in &raw {
+        let e = sums.entry((m.maker_id, m.maker_buy_spot, m.maker_sell_spot)).or_default();
+        e.0 = e.0.saturating_add(m.atoms_a);
+        e.1 = e.1.saturating_add(m.atoms_b);
+    }
+    let mut a_is_buy: HashMap<(u16, u16, u16), bool> = HashMap::new();
+    for (key, (sum_a, sum_b)) in &sums {
+        let settled = out
+            .settlements
+            .iter()
+            .find(|s| (s.maker_id, s.maker_buy_spot, s.maker_sell_spot) == *key)
+            .map(|s| (s.maker_buy_atoms, s.maker_sell_atoms));
+        let order = match settled {
+            Some((buy, sell)) if (*sum_a, *sum_b) == (buy, sell) => Some(true),
+            Some((buy, sell)) if (*sum_a, *sum_b) == (sell, buy) => Some(false),
+            _ if key.1 == QUOTE_SPOT => Some(false),
+            _ if key.2 == QUOTE_SPOT => Some(true),
+            _ => None,
+        };
+        if let Some(o) = order {
+            a_is_buy.insert(*key, o);
+        }
+    }
+    for (event_index, m) in raw.into_iter().enumerate() {
+        let Some(&a_buy) = a_is_buy.get(&(m.maker_id, m.maker_buy_spot, m.maker_sell_spot)) else {
+            out.unresolved_matches += 1;
+            continue;
+        };
+        let (buy_atoms, sell_atoms) = if a_buy { (m.atoms_a, m.atoms_b) } else { (m.atoms_b, m.atoms_a) };
+        out.fills.push(MakerFill {
+            event_index: event_index as u32,
+            maker_id: m.maker_id,
+            maker_buy_spot: m.maker_buy_spot,
+            maker_sell_spot: m.maker_sell_spot,
+            buy_atoms,
+            sell_atoms,
+            trade_idx: m.trade_idx,
+        });
+    }
+}
+
 /// Decode one self CPI event log payload (including its tag byte).
-pub fn decode_event_log(data: &[u8], out: &mut DecodedTx) -> Result<(), DecodeError> {
+fn decode_event_log(data: &[u8], out: &mut DecodedTx, raw: &mut Vec<RawMatch>) -> Result<(), DecodeError> {
     let mut offset = LOG_HEADER_LEN;
     while offset < data.len() {
         let kind = read_u32(data, offset).ok_or(DecodeError::Truncated { offset, len: data.len() })?;
@@ -231,7 +296,7 @@ pub fn decode_event_log(data: &[u8], out: &mut DecodedTx) -> Result<(), DecodeEr
             .get(start..start + len)
             .ok_or(DecodeError::Truncated { offset, len: data.len() })?;
         match kind {
-            KIND_MATCH_V2 => out.fills.push(decode_match_v2(body, out.fills.len() as u32)?),
+            KIND_MATCH_V2 => raw.push(decode_match_v2(body)?),
             KIND_TRADE_SETTLEMENT => out.settlements.push(decode_settlement(body)?),
             KIND_SWAP => out.swaps.push(decode_swap(body)?),
             other => out.skipped_kinds.push(other),
@@ -245,15 +310,14 @@ pub fn decode_event_log(data: &[u8], out: &mut DecodedTx) -> Result<(), DecodeEr
 // buyOrderId {u64, u64}, sellOrderId {u64, u64},
 // baseAtoms u64, quoteAtoms u64, priceBuySide u32, priceSellSide u32,
 // tradeIdx u32, pad u32. Total 72 bytes.
-fn decode_match_v2(b: &[u8], event_index: u32) -> Result<MakerFill, DecodeError> {
+fn decode_match_v2(b: &[u8]) -> Result<RawMatch, DecodeError> {
     need(b, 72, KIND_MATCH_V2)?;
-    Ok(MakerFill {
-        event_index,
+    Ok(RawMatch {
         maker_id: read_u16(b, 0).unwrap(),
         maker_buy_spot: read_u16(b, 2).unwrap(),
         maker_sell_spot: read_u16(b, 4).unwrap(),
-        base_atoms: read_u64(b, 40).unwrap(),
-        quote_atoms: read_u64(b, 48).unwrap(),
+        atoms_a: read_u64(b, 40).unwrap(),
+        atoms_b: read_u64(b, 48).unwrap(),
         trade_idx: read_u32(b, 64).unwrap(),
     })
 }
@@ -331,13 +395,14 @@ mod tests {
         "multi_spot2_takersell",
         "multi_spot5_takerbuy",
         "v1_single_spot2_takersell",
+        "cross_popcat_wsol",
     ];
 
     #[test]
     fn version_1_transaction_decodes() {
         let tx = fixture("v1_single_spot2_takersell");
         assert_eq!(tx.fills.len(), 1);
-        assert_eq!(tx.fills[0].maker_side(), 1, "taker sold WSOL, so the maker bought it");
+        assert_eq!(tx.fills[0].oriented(2).0, 1, "taker sold WSOL, so the maker bought it");
     }
 
     #[test]
@@ -346,9 +411,22 @@ mod tests {
         let tx = fixture("single_spot2_takerbuy");
         assert_eq!(tx.fills.len(), 1);
         let f = &tx.fills[0];
-        assert_eq!(f.base_spot(), 2);
-        assert_eq!(f.maker_side(), -1, "maker sold WSOL to the taker");
+        assert_eq!(f.maker_sell_spot, 2);
+        assert_eq!(f.oriented(2).0, -1, "maker sold WSOL to the taker");
         assert_eq!(f.maker_buy_spot, QUOTE_SPOT);
+    }
+
+    #[test]
+    fn cross_pair_amounts_follow_spots() {
+        // Maker 9 buys WSOL (spot 2) with POPCAT (spot 19) on POPCAT/WSOL. The
+        // match event lists the WSOL amount first here, the opposite of USDC pairs.
+        let tx = fixture("cross_popcat_wsol");
+        assert_eq!(tx.unresolved_matches, 0);
+        let f = &tx.fills[0];
+        assert_eq!((f.maker_buy_spot, f.maker_sell_spot), (2, 19));
+        assert_eq!(f.atoms_of(2), 23_862_819, "about 0.024 WSOL");
+        assert_eq!(f.atoms_of(19), 62_847_953_771, "about 62.8 POPCAT");
+        assert_eq!(f.oriented(19), (-1, 62_847_953_771, 23_862_819), "maker sold the POPCAT base");
     }
 
     #[test]
@@ -417,7 +495,7 @@ mod tests {
         data.extend_from_slice(&32u32.to_le_bytes());
         data.extend_from_slice(&[0u8; 10]);
         let mut out = DecodedTx::default();
-        assert!(matches!(decode_event_log(&data, &mut out), Err(DecodeError::Truncated { .. })));
+        assert!(matches!(decode_event_log(&data, &mut out, &mut Vec::new()), Err(DecodeError::Truncated { .. })));
     }
 
     #[test]
@@ -427,7 +505,7 @@ mod tests {
         data.extend_from_slice(&4u32.to_le_bytes());
         data.extend_from_slice(&[1, 2, 3, 4]);
         let mut out = DecodedTx::default();
-        decode_event_log(&data, &mut out).unwrap();
+        decode_event_log(&data, &mut out, &mut Vec::new()).unwrap();
         assert_eq!(out.skipped_kinds, vec![99]);
     }
 }

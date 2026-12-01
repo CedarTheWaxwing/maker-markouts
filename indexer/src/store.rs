@@ -174,6 +174,13 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let mut inserted = 0;
         for f in &d.fills {
+            // Base and quote come from Flint's pair list, not from which side is USDC:
+            // cross pairs such as POPCAT/WSOL have no USDC side at all.
+            let Some((base, quote, _)) = Self::pair_of_in(&mut tx, f.maker_buy_spot, f.maker_sell_spot).await? else {
+                tracing::warn!(sig = %d.signature, buy = f.maker_buy_spot, sell = f.maker_sell_spot, "fill on an unknown pair, not stored");
+                continue;
+            };
+            let (side, base_atoms, quote_atoms) = f.oriented(base);
             let r = sqlx::query(
                 "INSERT OR IGNORE INTO fills
                  (signature, event_index, slot, block_time, maker_id, base_spot, quote_spot, maker_side, base_atoms, quote_atoms, trade_idx)
@@ -184,11 +191,11 @@ impl Store {
             .bind(d.slot as i64)
             .bind(d.block_time)
             .bind(f.maker_id as i64)
-            .bind(f.base_spot() as i64)
-            .bind(crate::decode::QUOTE_SPOT as i64)
-            .bind(f.maker_side() as i64)
-            .bind(f.base_atoms as i64)
-            .bind(f.quote_atoms as i64)
+            .bind(base as i64)
+            .bind(quote as i64)
+            .bind(side as i64)
+            .bind(base_atoms as i64)
+            .bind(quote_atoms as i64)
             .bind(f.trade_idx as i64)
             .execute(&mut *tx)
             .await?;
@@ -262,7 +269,7 @@ impl Store {
             .bind(since_us)
             .fetch_one(&self.pool)
             .await?;
-        let fills: i64 = sqlx::query_scalar("SELECT count(*) FROM fills WHERE (?1 IS NULL OR block_time >= ?1)")
+        let fills: i64 = sqlx::query_scalar("SELECT count(*) FROM fills WHERE quote_spot = 0 AND (?1 IS NULL OR block_time >= ?1)")
             .bind(since)
             .fetch_one(&self.pool)
             .await?;
@@ -289,6 +296,7 @@ impl Store {
              JOIN spots b ON b.id = f.base_spot
              JOIN spots q ON q.id = f.quote_spot
              WHERE f.block_time IS NOT NULL
+               AND f.quote_spot = 0
                AND (?1 IS NULL OR f.maker_id = ?1)
                AND (?2 IS NULL OR p.label = ?2)
                AND (?3 IS NULL OR f.block_time >= ?3)
@@ -361,7 +369,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT p.label, count(*), sum(f.quote_atoms) / 1e6
              FROM fills f JOIN pairs p ON p.base_id = f.base_spot AND p.quote_id = f.quote_spot
-             WHERE (?1 IS NULL OR f.block_time >= ?1)
+             WHERE f.quote_spot = 0 AND (?1 IS NULL OR f.block_time >= ?1)
              GROUP BY p.label ORDER BY count(*) DESC, p.label",
         )
         .bind(since)
@@ -384,11 +392,22 @@ impl Store {
         Ok(r.rows_affected() == 1)
     }
 
-    pub async fn pair_label(&self, base_spot: u16) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar("SELECT label FROM pairs WHERE base_id = ? AND quote_id = 0")
-            .bind(base_spot as i64)
-            .fetch_optional(&self.pool)
-            .await?)
+    /// The listed pair joining spots `a` and `b`, either way round: (base, quote, label).
+    pub async fn pair_of(&self, a: u16, b: u16) -> Result<Option<(u16, u16, String)>> {
+        let mut conn = self.pool.acquire().await?;
+        Self::pair_of_in(&mut conn, a, b).await
+    }
+
+    async fn pair_of_in(conn: &mut sqlx::SqliteConnection, a: u16, b: u16) -> Result<Option<(u16, u16, String)>> {
+        let row = sqlx::query(
+            "SELECT base_id, quote_id, label FROM pairs
+             WHERE (base_id = ?1 AND quote_id = ?2) OR (base_id = ?2 AND quote_id = ?1)",
+        )
+        .bind(a as i64)
+        .bind(b as i64)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(row.map(|r| (r.get::<i64, _>(0) as u16, r.get::<i64, _>(1) as u16, r.get(2))))
     }
 
     pub async fn upsert_makers(&self, makers: &[crate::makers::MakerAccount], now: i64) -> Result<()> {
@@ -439,19 +458,19 @@ impl Store {
 
     /// Block time of the oldest decoded fill (unix seconds).
     pub async fn earliest_fill_ts(&self) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar("SELECT min(block_time) FROM fills").fetch_one(&self.pool).await?)
+        Ok(sqlx::query_scalar("SELECT min(block_time) FROM fills WHERE quote_spot = 0").fetch_one(&self.pool).await?)
     }
 
     /// Block time of the newest decoded fill (unix seconds).
     pub async fn latest_fill_ts(&self) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar("SELECT max(block_time) FROM fills").fetch_one(&self.pool).await?)
+        Ok(sqlx::query_scalar("SELECT max(block_time) FROM fills WHERE quote_spot = 0").fetch_one(&self.pool).await?)
     }
 
     /// (maker_id, fills, notional in quote atoms) per maker.
     pub async fn maker_summary(&self, since: Option<i64>) -> Result<Vec<(i64, i64, i64)>> {
         let rows = sqlx::query(
             "SELECT maker_id, count(*), sum(quote_atoms) FROM fills
-             WHERE (?1 IS NULL OR block_time >= ?1)
+             WHERE quote_spot = 0 AND (?1 IS NULL OR block_time >= ?1)
              GROUP BY maker_id ORDER BY sum(quote_atoms) DESC, maker_id",
         )
         .bind(since)

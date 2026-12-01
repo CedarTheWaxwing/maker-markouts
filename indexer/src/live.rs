@@ -113,16 +113,20 @@ async fn handle(store: &Store, rpc: &Rpc, tx: &broadcast::Sender<LiveFill>, even
     let decoded = decode_transaction(&rpc_tx)?;
     store.save_decoded(&decoded, Some(&raw)).await?;
     for f in &decoded.fills {
-        let fill_pair = store.pair_label(f.base_spot()).await?.unwrap_or_else(|| pair.clone());
+        // The page shows USDC pairs only, like the stored reports.
+        let Some((base, 0, fill_pair)) = store.pair_of(f.maker_buy_spot, f.maker_sell_spot).await? else {
+            continue;
+        };
+        let (side, base_atoms, quote_atoms) = f.oriented(base);
         let _ = tx.send(LiveFill {
             signature: decoded.signature.clone(),
             event_index: f.event_index,
             ts: decoded.block_time.unwrap_or(0),
             maker_id: f.maker_id,
             pair: fill_pair,
-            side: f.maker_side(),
-            base_atoms: f.base_atoms,
-            quote_atoms: f.quote_atoms,
+            side,
+            base_atoms,
+            quote_atoms,
         });
     }
     Ok(())

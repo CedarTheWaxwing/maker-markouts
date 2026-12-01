@@ -5,10 +5,21 @@ use flint_indexer::decode::{decode_transaction, parse_rpc_json};
 use flint_indexer::flint_api::{Decimal, FillEvent, Timestamp};
 use flint_indexer::store::Store;
 
-const FIXTURES: &[&str] = &["single_spot2_takerbuy", "multi_spot2_takersell", "multi_spot5_takerbuy"];
+const FIXTURES: &[&str] = &["single_spot2_takerbuy", "multi_spot2_takersell", "multi_spot5_takerbuy", "cross_popcat_wsol"];
 
 async fn memory_store() -> Store {
-    Store::open("sqlite::memory:").await.unwrap()
+    let store = Store::open("sqlite::memory:").await.unwrap();
+    // Fills are stored against Flint's pair list, so the pairs must be known.
+    for (base, quote, label) in [(2, 0, "WSOL/USDC"), (5, 0, "CBBTC/USDC"), (19, 2, "POPCAT/WSOL")] {
+        sqlx::query("INSERT INTO pairs (base_id, quote_id, label, fee_hbps) VALUES (?, ?, ?, 0)")
+            .bind(base)
+            .bind(quote)
+            .bind(label)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+    store
 }
 
 async fn count(store: &Store, table: &str) -> i64 {
@@ -51,6 +62,21 @@ async fn saving_twice_adds_nothing() {
     }
     let second = (count(&store, "fills").await, count(&store, "swaps").await, count(&store, "raw_txs").await);
     assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn cross_pair_fill_is_stored_on_its_own_pair() {
+    let store = memory_store().await;
+    let (d, raw) = fixture("cross_popcat_wsol");
+    store.save_decoded(&d, Some(&raw)).await.unwrap();
+    let row: (i64, i64, i64, i64, i64) =
+        sqlx::query_as("SELECT base_spot, quote_spot, maker_side, base_atoms, quote_atoms FROM fills")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(row, (19, 2, -1, 62_847_953_771, 23_862_819), "POPCAT/WSOL, maker sold POPCAT");
+    // Reports cover USDC pairs only, so this fill stays out of them.
+    assert!(store.fills_for(None, None, None).await.unwrap().is_empty());
 }
 
 #[tokio::test]

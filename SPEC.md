@@ -298,3 +298,12 @@ Newest at the bottom. One entry per working session: what was done, what was lea
 * Checks: clippy 0 warnings (fixed the 2 old ones), 38 tests pass, release build, web typecheck, both web builds; lint has 1 old warning in `LiveFeed.tsx`.
 * Not run here: the workflow itself (needs the repo on GitHub and the three secrets).
 
+
+### 2026-12-01 (first hosted run, cross pair fix)
+
+* First workflow run deployed to `maker-markouts.pages.dev` from the no cache path: 27,414 fills, 5 makers, 127k signatures still queued (each run decodes up to 20,000, newest first).
+* Bug found on the live page: maker 9 showed −6,075.6 bps at 1m. Cause: three fills on Nov 30 were POPCAT for WSOL on the POPCAT/WSOL pair, stored as WSOL/USDC at about $2.6M per SOL. Flint now lists about 210 cross pairs (neither side USDC); the store assumed every fill was quoted in USDC.
+* A second detail found on chain: a match event's two amounts are not in a fixed spot order. On USDC pairs the non USDC amount comes first; on POPCAT/WSOL the WSOL amount comes first. The decoder now ties each group of matches (maker, buy spot, sell spot) to its settlement event, which reports atoms per spot, and takes whichever order sums to it. Without a settlement, a USDC pair keeps the old order and a cross pair is left unresolved (counted, not stored).
+* Base and quote now come from Flint's pair list when saving a fill. Reports, the export and the live feed cover USDC pairs only, since every notional is in USDC; cross pair fills are stored correctly but not shown.
+* Migration 4 repairs existing databases: transactions whose taker swap has no USDC side lose their fills and swaps and go back in the queue, so the next run decodes them again.
+* Verified: new fixture from the real POPCAT/WSOL transaction (decoder and store tests), and on a copy of the snapshot with the bad row planted the way the old code wrote it, the migration requeued it and the decode stored it as POPCAT/WSOL (maker sold 62.85 POPCAT for 0.0239 WSOL). Export from that copy: maker 9 at +5.2 bps at 1m, no fill priced above $100k. Clippy 0 warnings, 40 tests pass.
