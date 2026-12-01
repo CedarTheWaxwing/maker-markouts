@@ -7,12 +7,19 @@
 # after 7 unused days), the job starts from the committed data/flint.db and
 # catches up. Run it manually with "fresh" ticked to test that path.
 #
+# A push to main that changes web/ runs in UI only mode: it exports from the
+# cached database without fetching anything new, builds and deploys the page,
+# and saves nothing back. It takes a few minutes instead of a full data run.
+#
 # Secrets: SOLANA_RPC_URL, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 # Optional variable: CF_PAGES_PROJECT (defaults to maker-markouts).
 
 name: Daily snapshot
 
 on:
+  push:
+    branches: [main]
+    paths: ["web/**"]
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
@@ -22,9 +29,11 @@ on:
         type: boolean
         default: false
 
+# Data runs queue behind each other; a newer UI run replaces an older one. The
+# two kinds use separate groups so a push never cancels a waiting data run.
 concurrency:
-  group: snapshot
-  cancel-in-progress: false
+  group: snapshot-${{ github.event_name == 'push' && 'ui' || 'data' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: read
@@ -34,6 +43,8 @@ jobs:
   snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      UI_ONLY: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -69,6 +80,10 @@ jobs:
           mkdir -p state
           if [ -f state/flint.db ]; then
             echo "Restored database from cache: ${{ steps.restore.outputs.cache-matched-key }}"
+          elif [ "$UI_ONLY" = "true" ]; then
+            # Deploying the old committed data would roll the live site back.
+            echo "::error::UI only run found no cached database. Run the workflow by hand to collect data first."
+            exit 1
           else
             echo "No cached database; starting from data/flint.db and catching up"
             cp data/flint.db state/flint.db
@@ -83,11 +98,13 @@ jobs:
           cargo run --release --bin flint-indexer --
           --db "sqlite://${{ github.workspace }}/state/flint.db"
           export --days 30 --out ../web/public/data --rps 8 --max-decode 20000
+          ${{ env.UI_ONLY == 'true' && '--no-index' || '' }}
 
       # Saved even when the export failed: writes are idempotent, so partial
       # progress is kept for the next run. Deploy below still only runs on success.
+      # UI only runs collect nothing, so they save nothing.
       - name: Save database
-        if: ${{ always() && hashFiles('state/flint.db') != '' }}
+        if: ${{ always() && env.UI_ONLY != 'true' && hashFiles('state/flint.db') != '' }}
         uses: actions/cache/save@v4
         with:
           path: state
@@ -117,6 +134,7 @@ jobs:
 
       # Keep the three newest database caches; older ones only use up the 10 GB limit.
       - name: Delete old database caches
+        if: ${{ env.UI_ONLY != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

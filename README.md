@@ -92,6 +92,8 @@ Output: `meta.json`, `maker_accounts.json`, then per window (`30d`, `all`): `mak
 
 `.github/workflows/snapshot.yml` runs daily at 06:00 UTC (and on demand). It restores the database from the Actions cache, runs the export, saves the database under a new cache key, builds the page in static mode and deploys `web/dist` to Cloudflare Pages. If anything fails, nothing is deployed and the previous snapshot stays live. If the cache is gone (first run, or unused for 7 days), it starts from the committed `data/flint.db` and catches up; tick **fresh** when running it manually to test that path.
 
+A push to `main` that changes `web/` runs the same workflow in UI only mode: it exports from the cached database with `--no-index` (nothing new is fetched), builds and deploys the page, and saves nothing back, so a page change is live in a few minutes. If no cached database exists it stops rather than deploy the older committed data.
+
 One time setup:
 
 1. **Solana RPC.** Create a free key at [Helius](https://www.helius.dev). The public RPC is too slow for daily catch up.
