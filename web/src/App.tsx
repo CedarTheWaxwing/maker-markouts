@@ -95,9 +95,6 @@ export default function App() {
           <h1>Flint maker markouts</h1>
           <ThemeToggle theme={theme} onChange={changeTheme} />
         </div>
-        <p>
-          Where the price went after each Flint Spot maker's fills. Public Solana data, not affiliated with Flint.
-        </p>
         {DATA_MODE === 'static' && meta && range && <SnapshotBar meta={meta} range={range} onRange={changeRange} />}
       </header>
 
@@ -257,7 +254,7 @@ function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: 
                       {horizonLabel(h)}
                     </th>
                   ))}
-                  <th scope="col">Reference price</th>
+                  <th scope="col">Binance ref</th>
                 </tr>
               </thead>
               <tbody>
@@ -269,7 +266,9 @@ function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: 
                     {p.stats.map((s) => (
                       <StatCell key={s.horizon_s} s={s} />
                     ))}
-                    <td className="source">{p.source?.replace('binance:', 'Binance ')}</td>
+                    <td className="source" title={p.source?.replace('binance:', 'Binance ')}>
+                      {refSymbol(p.source)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -293,9 +292,9 @@ function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: 
             <table className="fills">
               <thead>
                 <tr>
-                  <th scope="col">Time</th>
+                  <th scope="col">Time (UTC)</th>
                   <th scope="col">Pair</th>
-                  <th scope="col">Maker side</th>
+                  <th scope="col">Side</th>
                   <th scope="col" className="num">
                     Price
                   </th>
@@ -313,7 +312,7 @@ function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: 
               <tbody>
                 {fills.fills.map((f) => (
                   <tr key={`${f.signature}:${f.event_index}`}>
-                    <td className="time">{fillTime(f.ts)}</td>
+                    <td className="time">{fillTime(f.ts, false)}</td>
                     <td>{f.pair}</td>
                     <td className={f.side > 0 ? 'buy' : 'sell'}>{f.side > 0 ? 'bought' : 'sold'}</td>
                     <td className="num">{price(f.price)}</td>
@@ -367,10 +366,17 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
       </p>
       <p>
         Markout = side × (reference at t + Δ − fill price) / fill price, in bps. Reference: last Binance trade each
-        second, in USDC, at most 60s old.
+        second, in USDC (USDT markets converted with USDCUSDT), at most 60s old.
       </p>
+      <p>Public Solana data, not affiliated with Flint.</p>
     </footer>
   )
+}
+
+// "binance:WIFUSDT/USDCUSDT" -> "WIFUSDT". The USDT to USDC conversion is
+// explained in the footer and the full source is in the cell's tooltip.
+function refSymbol(source: string | null | undefined) {
+  return source ? source.replace('binance:', '').split('/')[0] : ''
 }
 
 // Pins to the top once the big title has scrolled away, so you always know

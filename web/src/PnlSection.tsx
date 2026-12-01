@@ -126,9 +126,9 @@ export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; them
               <th scope="col" className="num">Inventory</th>
               <th scope="col" className="num">Avg cost</th>
               <th scope="col" className="num">Realized</th>
-              <th scope="col" className="num">Open position</th>
+              <th scope="col" className="num">Unrealized</th>
               <th scope="col" className="num">Total</th>
-              <th scope="col">Marked at</th>
+              <th scope="col" className="num">Mark</th>
             </tr>
           </thead>
           <tbody>
@@ -143,8 +143,8 @@ export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; them
                 <td className={`num ${tone(r.pnl.realized)}`}>{money(r.pnl.realized)}</td>
                 <td className={`num ${tone(r.pnl.unrealized)}`}>{money(r.pnl.unrealized)}</td>
                 <td className={`num strong ${tone(r.pnl.total)}`}>{money(r.pnl.total)}</td>
-                <td className="source">
-                  {r.pnl.mark === null ? 'n/a' : price(r.pnl.mark)}, {r.mark_source.replace('binance:', 'Binance ')}
+                <td className="num source" title={r.mark_source.replace('binance:', 'Binance ')}>
+                  {r.pnl.mark === null ? 'n/a' : price(r.pnl.mark)}
                 </td>
               </tr>
             ))}

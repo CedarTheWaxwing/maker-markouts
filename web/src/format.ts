@@ -39,8 +39,8 @@ export function dateRange(a: number | null, b: number | null): string {
   return x === y ? x : `${x} to ${y}`
 }
 
-export function fillTime(ts: number): string {
-  return `${time.format(ts * 1000)} UTC`
+export function fillTime(ts: number, zone = true): string {
+  return zone ? `${time.format(ts * 1000)} UTC` : time.format(ts * 1000)
 }
 
 export function price(v: number): string {
