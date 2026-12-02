@@ -951,3 +951,40 @@ td.thin {
     font-size: 1rem;
   }
 }
+
+/*
+ * Wide screens: center the main column on the window and hang the maker list
+ * in the left margin, so the heavy content sits in the middle. The title,
+ * headline and footer line up with the main column. Below this width there is
+ * no margin to hang the list in, and the two column layout above applies.
+ */
+@media (min-width: 1640px) {
+  .page {
+    max-width: none;
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  .masthead,
+  .coverage {
+    max-width: 1000px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .layout {
+    grid-template-columns: minmax(0, 1fr) 1000px minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .layout > .side {
+    grid-column: 1;
+    justify-self: end;
+    width: 248px;
+    margin-right: 40px;
+  }
+
+  .layout > main {
+    grid-column: 2;
+  }
+}
