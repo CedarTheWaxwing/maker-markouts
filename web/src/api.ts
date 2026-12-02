@@ -11,9 +11,14 @@ export type HorizonStat = {
 
 export type MakerRow = {
   maker_id: number
+  /** Maker account, when the maker accounts have been fetched. */
+  account: string | null
+  admin: string | null
   fills: number
   priced_fills: number
   notional: number
+  /** Notional on pairs with a reference price; the list is sorted by it. */
+  priced_notional: number
   first_ts: number | null
   last_ts: number | null
   pairs: string[]

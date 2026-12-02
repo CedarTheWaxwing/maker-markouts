@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, DATA_MODE, setDataWindow, type Coverage, type FillsResponse, type HorizonStat, type MakerReport, type MakerRow, type Meta } from './api'
 import { bps, count, dateRange, shortDate, timeAgo, fillTime, horizonLabel, MIN_FILLS, price, tone, usd } from './format'
+import { curveGap, findings } from './insights'
+import { AUTHOR } from './site'
 import { LiveFeed } from './LiveFeed'
 import { MarkoutCurve } from './MarkoutCurve'
 import { PnlSection } from './PnlSection'
@@ -88,6 +90,10 @@ export default function App() {
   const selected =
     DATA_MODE === 'static' && makers && !inList ? (makers[0]?.maker_id ?? null) : (urlMaker ?? makers?.[0]?.maker_id ?? null)
 
+  // The headline is about the maker with the most priced notional (first in the list).
+  const topMaker = makers?.find((m) => m.priced_fills > 0)?.maker_id ?? null
+  const account = makers?.find((m) => m.maker_id === selected)?.account ?? null
+
   return (
     <div className="page">
       <header className="masthead">
@@ -95,7 +101,11 @@ export default function App() {
           <h1>Flint maker markouts</h1>
           <ThemeToggle theme={theme} onChange={changeTheme} />
         </div>
-        {DATA_MODE === 'static' && meta && range && <SnapshotBar meta={meta} range={range} onRange={changeRange} />}
+        <Byline />
+        {topMaker !== null && <Headline id={topMaker} dataKey={dataKey ?? ''} onSelect={selectMaker} />}
+        {DATA_MODE === 'static' && meta && range && (
+          <SnapshotBar meta={meta} range={range} onRange={changeRange} coverage={coverage} />
+        )}
       </header>
 
       {error && (
@@ -112,7 +122,7 @@ export default function App() {
         </aside>
         <main>
           {selected !== null ? (
-            <MakerView id={selected} theme={theme} dataKey={dataKey ?? ''} />
+            <MakerView id={selected} account={account} theme={theme} dataKey={dataKey ?? ''} />
           ) : (
             !error && <p className="empty">{makers && makers.length === 0 ? 'No fills in this window.' : 'Loading makers.'}</p>
           )}
@@ -162,7 +172,7 @@ function MakerList({
   )
 }
 
-function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: string }) {
+function MakerView({ id, account, theme, dataKey }: { id: number; account: string | null; theme: Theme; dataKey: string }) {
   const [report, setReport] = useState<MakerReport | null>(null)
   const [fills, setFills] = useState<FillsResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -201,9 +211,16 @@ function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: 
   return (
     <article className="maker" aria-busy={report.maker_id !== id} data-stale={report.maker_id !== id || undefined}>
       <StickyMakerBar id={report.maker_id} spread={spread} minute={minute} titleRef={titleRef} />
-      <h2 className="maker-title" ref={titleRef}>
-        Maker {report.maker_id}
-      </h2>
+      <div className="maker-head">
+        <h2 className="maker-title" ref={titleRef}>
+          Maker {report.maker_id}
+        </h2>
+        {account && report.maker_id === id && (
+          <a className="maker-account" href={`https://solscan.io/account/${account}`} target="_blank" rel="noreferrer" title={account}>
+            {shortKey(account)}
+          </a>
+        )}
+      </div>
       <p className="maker-summary">
         {count(report.fills)} fills worth {usd(report.notional)} on {report.pairs.length}{' '}
         {report.pairs.length === 1 ? 'pair' : 'pairs'}, {dateRange(report.first_ts, report.last_ts)} (UTC).{' '}
@@ -218,6 +235,7 @@ function MakerView({ id, theme, dataKey }: { id: number; theme: Theme; dataKey: 
       </p>
 
       <MarkoutCurve stats={report.overall} />
+      {curveGap(report) && <p className="note curve-note">{curveGap(report)}</p>}
 
       {priced.length > 0 ? (
         <PriceChart maker={report.maker_id} pairs={priced.map((p) => p.pair)} theme={theme} dataKey={dataKey} />
@@ -365,11 +383,82 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
         priced.
       </p>
       <p>
-        Markout = side × (reference at t + Δ − fill price) / fill price, in bps. Reference: last Binance trade each
-        second, in USDC (USDT markets converted with USDCUSDT), at most 60s old.
+        Markout = side × (reference at t + Δ − fill price) / fill price, in bps, where side is +1 when the maker bought.
+        Reference: last Binance trade each second, in USDC (USDT markets converted with USDCUSDT), at most 60s old.
+        Averages are notional weighted unless marked as per fill; numbers from fewer than {MIN_FILLS} fills are grey
+        and kept out of the headline.
+      </p>
+      <p>
+        Fills are decoded from Flint's on chain match events, so amounts are what the maker actually received and gave
+        up. PnL is price only: it leaves out rebates or fees outside those events, transaction costs for quote updates,
+        and any hedges on other venues. USDC pairs only.
       </p>
       <p>Public Solana data, not affiliated with Flint.</p>
     </footer>
+  )
+}
+
+function shortKey(k: string) {
+  return `${k.slice(0, 4)}…${k.slice(-4)}`
+}
+
+/** Who built it, from site.ts. Fields left empty are skipped. */
+function Byline() {
+  const parts: React.ReactNode[] = []
+  if (AUTHOR.name) parts.push(<span key="n">Built by {AUTHOR.name}</span>)
+  if (AUTHOR.x)
+    parts.push(
+      <a key="x" href={`https://x.com/${AUTHOR.x}`} target="_blank" rel="noreferrer">
+        @{AUTHOR.x}
+      </a>,
+    )
+  if (AUTHOR.github)
+    parts.push(
+      <a key="g" href={AUTHOR.github} target="_blank" rel="noreferrer">
+        GitHub
+      </a>,
+    )
+  if (AUTHOR.contact) parts.push(<span key="c">{AUTHOR.contact}</span>)
+  if (parts.length === 0) return null
+  return (
+    <p className="byline">
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 && ', '}
+          {p}
+        </span>
+      ))}
+    </p>
+  )
+}
+
+/** One or two sentences on the top maker, built from its report. Silent when the data is thin. */
+function Headline({ id, dataKey, onSelect }: { id: number; dataKey: string; onSelect: (id: number) => void }) {
+  const [lines, setLines] = useState<string[] | null>(null)
+  useEffect(() => {
+    let current = true
+    api
+      .markouts(id)
+      .then((r) => current && setLines(findings(r)))
+      .catch(() => current && setLines(null))
+    return () => {
+      current = false
+    }
+  }, [id, dataKey])
+  if (!lines || lines.length === 0) return null
+  return (
+    <p className="headline">
+      {lines.join(' ')}{' '}
+      <a
+        href={`?maker=${id}`}
+        onClick={(e) => {
+          e.preventDefault()
+          onSelect(id)
+        }}
+      >
+        See maker {id}
+      </a>
+    </p>
   )
 }
 
@@ -473,25 +562,48 @@ function SizeTable({ report }: { report: MakerReport }) {
   )
 }
 
-const README_URL: string | undefined = import.meta.env.VITE_README_URL
-
 /** Static mode only: what this snapshot covers, how fresh it is, and the window toggle. */
-function SnapshotBar({ meta, range, onRange }: { meta: Meta; range: string; onRange: (key: string) => void }) {
+function SnapshotBar({
+  meta,
+  range,
+  onRange,
+  coverage,
+}: {
+  meta: Meta
+  range: string
+  onRange: (key: string) => void
+  coverage: Coverage | null
+}) {
   const w = meta.windows.find((x) => x.key === range) ?? meta.windows[0]
+  // Until more than one window holds different data, the toggle changes nothing.
+  const distinct = new Set(meta.windows.map((x) => x.fills)).size > 1
+  const c = coverage?.indexing
+  const partial = c && c.pending > 0 && c.listed > 0
   return (
     <div className="snapshot">
-      <p>
-        Snapshot data: {w.label.toLowerCase()}, {count(w.fills)} fills, updated {timeAgo(meta.generated_at_unix)}.
-        {meta.collecting_since !== null && ` Collecting since ${shortDate(meta.collecting_since)}.`}{' '}
-        {README_URL ? <a href={README_URL}>Run locally for live mode</a> : 'Run locally for live mode.'}
-      </p>
-      <div className="theme-toggle" role="group" aria-label="Data window">
-        {meta.windows.map((x) => (
-          <button key={x.key} type="button" className="theme-btn" aria-pressed={x.key === range} onClick={() => onRange(x.key)}>
-            {x.label}
-          </button>
-        ))}
+      <div>
+        <p>
+          {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}.{' '}
+          {meta.latest_fill !== null && `Latest fill ${timeAgo(meta.latest_fill)}, `}snapshot built{' '}
+          {timeAgo(meta.generated_at_unix)}, refreshed daily.
+          {meta.collecting_since !== null && ` Collecting since ${shortDate(meta.collecting_since)}.`}
+        </p>
+        {partial && (
+          <p className="partial">
+            Partial sample: {Math.floor((c.decoded / c.listed) * 100)}% of the swaps Flint lists for this period are
+            decoded so far. The rest are queued, newest first, and fill in with each daily run.
+          </p>
+        )}
       </div>
+      {distinct && (
+        <div className="theme-toggle" role="group" aria-label="Data window">
+          {meta.windows.map((x) => (
+            <button key={x.key} type="button" className="theme-btn" aria-pressed={x.key === range} onClick={() => onRange(x.key)}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

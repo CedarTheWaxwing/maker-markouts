@@ -333,6 +333,8 @@ pub struct MakerRow {
     pub fills: usize,
     pub priced_fills: usize,
     pub notional: f64,
+    /// Notional on pairs with a reference price.
+    pub priced_notional: f64,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
     pub pairs: Vec<String>,
@@ -341,7 +343,8 @@ pub struct MakerRow {
     pub markouts: Vec<Option<f64>>,
 }
 
-/// The maker leaderboard, sorted by notional, for fills at or after `since`.
+/// The maker leaderboard for fills at or after `since`: makers with the most
+/// priced notional first (they have curves to show), then by total notional.
 pub async fn maker_rows(store: &Store, since: Option<i64>) -> Result<Vec<MakerRow>> {
     use crate::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
     let accounts = store.maker_accounts().await?;
@@ -356,6 +359,7 @@ pub async fn maker_rows(store: &Store, since: Option<i64>) -> Result<Vec<MakerRo
             fills: r.fills,
             priced_fills: r.priced_fills,
             notional: r.notional,
+            priced_notional: r.pairs.iter().filter(|p| p.source.is_some()).fold(0.0, |a, p| a + p.notional),
             first_ts: r.first_ts,
             last_ts: r.last_ts,
             pairs: r.pairs.iter().map(|p| p.pair.clone()).collect(),
@@ -363,6 +367,9 @@ pub async fn maker_rows(store: &Store, since: Option<i64>) -> Result<Vec<MakerRo
             markouts: r.overall.iter().map(|h| h.bps).collect(),
         });
     }
+    rows.sort_by(|a, b| {
+        b.priced_notional.total_cmp(&a.priced_notional).then(b.notional.total_cmp(&a.notional)).then(a.maker_id.cmp(&b.maker_id))
+    });
     Ok(rows)
 }
 

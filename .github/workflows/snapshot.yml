@@ -120,7 +120,6 @@ jobs:
         working-directory: web
         env:
           VITE_DATA_MODE: static
-          VITE_README_URL: ${{ github.server_url }}/${{ github.repository }}#run-locally-live-mode
         run: |
           npm ci
           npm run build
