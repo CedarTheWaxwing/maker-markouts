@@ -168,6 +168,11 @@ function MakerList({
           )
         })}
       </ol>
+      {makers?.some((m) => m.priced_fills === 0) && (
+        <p className="hint makers-note">
+          Unpriced: no reference price yet for the pairs these makers trade, such as stablecoins and QQQX.
+        </p>
+      )}
     </nav>
   )
 }

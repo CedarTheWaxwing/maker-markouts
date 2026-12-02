@@ -2,13 +2,13 @@
 
 Where the price went after each Flint Spot market maker's fills: a markout curve per maker, fills on a price chart, PnL and inventory, all decoded from public Solana data.
 
-**Live demo:** _link coming_
+**Live demo:** [maker-markouts.pages.dev](https://maker-markouts.pages.dev)
 
 **60 second video:** _link coming_
 
-**Headline:** maker 9's small fills keep earning after the trade, but its $100 to $1k fills give their edge back within 30 seconds: larger takers tend to know where the price is going.
+**Headline:** maker 9 earns a few bps at the fill, but its larger fills give that edge back within seconds while its small fills keep earning: larger takers tend to know where the price is going. The live page writes its headline from the current data and leaves out any claim resting on fewer than 30 fills.
 
-**Data:** the hosted page is a static snapshot refreshed daily at 06:00 UTC. It shows the last 30 days by default, with an "All history" toggle for everything collected so far. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
+**Data:** the hosted page is a static snapshot refreshed daily at 06:00 UTC. It shows the last 30 days by default; an "All history" toggle appears once more than 30 days have been collected. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
 
 Built as a portfolio piece for the Flint Labs full stack engineer role. **Not affiliated with Flint Labs.**
 
@@ -16,7 +16,7 @@ Built as a portfolio piece for the Flint Labs full stack engineer role. **Not af
 
 ## What it found
 
-Over 7 days of ORCA/USDC (nearly 4,000 fills), maker 9 earns spread: **+6.2 bps** at the fill and **+5.3 bps** a minute later, notional weighted. The plain average per fill is far higher (+11.7 and +24.0 bps), so its small fills do well and its large fills do noticeably worse. Split by size, fills under $100 earn about +7 to +9 bps at the fill and +23 to +34 bps a minute later, while fills of $100 to $1k start at +7.5 bps and fall to about zero within 30 seconds: larger takers tend to know where the price is going. Maker 5 on WSOL/USDC sits at about **−2 bps** at every horizon, which looks like a steady pricing offset rather than adverse selection.
+From the first week of data (Nov 2026, before the hosted snapshot). Over 7 days of ORCA/USDC (nearly 4,000 fills), maker 9 earns spread: **+6.2 bps** at the fill and **+5.3 bps** a minute later, notional weighted. The plain average per fill is far higher (+11.7 and +24.0 bps), so its small fills do well and its large fills do noticeably worse. Split by size, fills under $100 earn about +7 to +9 bps at the fill and +23 to +34 bps a minute later, while fills of $100 to $1k start at +7.5 bps and fall to about zero within 30 seconds: larger takers tend to know where the price is going. Maker 5 on WSOL/USDC sits at about **−2 bps** at every horizon, which looks like a steady pricing offset rather than adverse selection.
 
 ## Run locally (live mode)
 
@@ -128,7 +128,10 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 
 * Only fills Flint's public API lists are indexed; history beyond about 30 days isn't available there.
 * ORCA trades thinly on Binance, so short horizons skip some fills.
-* Most Flint volume is stablecoins and pairs without a free price source; the coverage line says how much is priced.
+* Pricing is Binance only, so stablecoin pairs (USDT, PYUSD, USD1, USDG, USDE, EURC), QQQX and tokens without a Binance market (SKR, ME, GRASS, POPCAT) are unpriced. Makers that trade only those (7, 1 and 0 at the moment) show no markouts.
+* USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
+* The hosted snapshot is a partial sample until the decode queue clears (each daily run decodes up to 20,000 transactions, newest first); the page says how much is decoded.
+* PnL is price only: no rebates or fees outside Flint's match events, no transaction costs, no hedges on other venues.
 * PnL starts from zero inventory at a maker's first indexed fill, so it covers the fills shown, not a maker's whole book.
 
 Not affiliated with, endorsed by, or connected to Flint Labs.

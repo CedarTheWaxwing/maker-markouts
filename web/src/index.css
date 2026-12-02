@@ -988,3 +988,7 @@ td.thin {
     grid-column: 2;
   }
 }
+
+.makers .makers-note {
+  margin-top: 10px;
+}
