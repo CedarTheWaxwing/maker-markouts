@@ -72,7 +72,13 @@ export type FillView = {
   markouts: (number | null)[]
 }
 
-export type FillsResponse = { horizons: number[]; max_age_s: number; fills: FillView[] }
+export type FillsResponse = {
+  horizons: number[]
+  max_age_s: number
+  fills: FillView[]
+  /** Fills on unpriced pairs skipped because the maker also has priced ones. */
+  unpriced_left_out?: number
+}
 
 export type Coverage = {
   indexing: {

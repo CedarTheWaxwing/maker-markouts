@@ -184,7 +184,12 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
                 &json!({
                     "markouts": report,
                     "pnl": pnl,
-                    "fills": { "horizons": DEFAULT_HORIZONS, "max_age_s": DEFAULT_MAX_AGE_S, "fills": fills },
+                    "fills": {
+                        "horizons": DEFAULT_HORIZONS,
+                        "max_age_s": DEFAULT_MAX_AGE_S,
+                        "fills": fills.fills,
+                        "unpriced_left_out": fills.unpriced_left_out,
+                    },
                 }),
             )?;
         }

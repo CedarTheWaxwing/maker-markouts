@@ -277,6 +277,15 @@ pub async fn chart_data(
 }
 
 /// Most recent fills first, each with markouts at `horizons`.
+/// The newest fills for the "Latest fills" table. When the maker has fills on
+/// priced pairs, only those are kept (the table is about markouts, and rows of
+/// n/a read as broken); `unpriced_left_out` says how many were skipped.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentFills {
+    pub fills: Vec<FillView>,
+    pub unpriced_left_out: usize,
+}
+
 pub async fn recent_fills(
     store: &Store,
     maker: Option<i64>,
@@ -285,8 +294,15 @@ pub async fn recent_fills(
     max_age_s: i64,
     limit: usize,
     since: Option<i64>,
-) -> Result<Vec<FillView>> {
+) -> Result<RecentFills> {
     let mut rows = store.fills_for(maker, pair, since).await?;
+    let priced = |f: &FillRow| PriceSource::for_pair(&f.pair).is_some();
+    let mut unpriced_left_out = 0;
+    if rows.iter().any(priced) {
+        let before = rows.len();
+        rows.retain(priced);
+        unpriced_left_out = before - rows.len();
+    }
     rows.reverse();
     rows.truncate(limit);
     let max_h = horizons.iter().copied().max().unwrap_or(0);
@@ -320,7 +336,7 @@ pub async fn recent_fills(
         }
     }
     out.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.signature.cmp(&b.signature)).then(a.event_index.cmp(&b.event_index)));
-    Ok(out)
+    Ok(RecentFills { fills: out, unpriced_left_out })
 }
 
 /// One row of the maker leaderboard (`/api/makers` and the static `makers.json`).

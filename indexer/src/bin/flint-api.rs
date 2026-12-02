@@ -149,7 +149,12 @@ async fn maker_fills(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Q
     let store = s.store.clone();
     s.cached(key, || async move {
         let fills = recent_fills(&store, Some(id), q.pair.as_deref(), &horizons, max_age, limit, None).await?;
-        anyhow::Ok(json!({ "horizons": horizons, "max_age_s": max_age, "fills": fills }))
+        anyhow::Ok(json!({
+            "horizons": horizons,
+            "max_age_s": max_age,
+            "fills": fills.fills,
+            "unpriced_left_out": fills.unpriced_left_out,
+        }))
     })
     .await
 }

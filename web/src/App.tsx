@@ -363,6 +363,11 @@ function MakerView({ id, account, theme, dataKey }: { id: number; account: strin
           <p className="empty">Loading fills.</p>
         )}
         <p className="note">
+          {fills && (fills.unpriced_left_out ?? 0) > 0 && (
+            <>
+              Priced pairs only; {count(fills.unpriced_left_out ?? 0)} fills on pairs with no reference price are left out.{' '}
+            </>
+          )}
           n/a: no reference trade in the prior 60 seconds.
         </p>
       </section>
