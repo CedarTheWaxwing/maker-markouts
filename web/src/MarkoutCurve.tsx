@@ -33,7 +33,7 @@ export function MarkoutCurve({ stats }: Props) {
   const [ref, W] = useWidth<HTMLElement>(760)
   const points = stats.filter((s) => s.bps !== null)
   if (points.length === 0) {
-    // Same box and height as a drawn curve, so switching makers doesn't move the page.
+    // Same box and height as a drawn curve, so switching windows doesn't move the page.
     return (
       <figure className="curve curve-empty" ref={ref}>
         <p>No priced fills, so no curve.</p>
@@ -116,7 +116,7 @@ export function MarkoutCurve({ stats }: Props) {
         ))}
       </svg>
       <figcaption>
-        Solid: notional weighted. Dashed: average per fill. Above zero, price moved the maker's way.
+        Solid: notional weighted. Dashed: average per fill. Above zero, price moved the makers' way.
         {last.skipped > 0 && ` ${count(last.skipped)} fills lack a fresh price at ${horizonLabel(last.horizon_s)}.`}
       </figcaption>
     </figure>

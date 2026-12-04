@@ -4,11 +4,9 @@
 //! Layout under the output folder:
 //!
 //! ```text
-//! meta.json                      generated_at, cutoff, delay_days, collecting_since, windows, pairs
-//! <window>/makers.json           same as GET /api/makers
-//! <window>/coverage.json         same as GET /api/coverage
-//! <window>/maker/<id>.json       { markouts, pnl, fills } for one maker
-//! <window>/chart/<id>/<pair>.json  same as GET /api/makers/<id>/chart?pair=
+//! meta.json                  generated_at, cutoff, delay_days, collecting_since, windows, pairs
+//! <window>/overview.json     same as GET /api/overview: { markouts, fills }
+//! <window>/coverage.json     same as GET /api/coverage
 //! ```
 //!
 //! `<window>` is `30d` (rolling, configurable) and `all`. Output is written to a
@@ -16,8 +14,10 @@
 //!
 //! Privacy: the snapshot is built from a trimmed copy of the database holding
 //! only fills older than [`SNAPSHOT_DELAY_DAYS`], with no maker wallet
-//! addresses, so neither recent activity nor maker identities can reach the
-//! published files. Makers appear by index only.
+//! addresses. Every figure pools all makers, pairs and sizes with too few
+//! makers are held back (see [`crate::guard`]), and no file carries a maker
+//! index. As a last check, the written files are scanned for every maker
+//! address the database knows, and the export fails if one turns up.
 
 use std::path::{Path, PathBuf};
 
@@ -25,8 +25,8 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
-use crate::report::{chart_data, coverage_json, maker_pnl, maker_report, maker_rows, recent_fills};
+use crate::markouts::DEFAULT_HORIZONS;
+use crate::report::{coverage_json, overview};
 use crate::store::Store;
 
 /// The published snapshot only holds fills older than this many days.
@@ -36,9 +36,6 @@ pub const SNAPSHOT_DELAY_DAYS: i64 = 7;
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// Significant digits kept for decimal numbers.
 const SIG_DIGITS: i32 = 6;
-const RECENT_FILLS: usize = 50;
-const CHART_FILLS: usize = 3000;
-const PNL_POINTS: usize = 800;
 
 pub struct ExportOptions {
     /// Length of the rolling window in days.
@@ -67,9 +64,33 @@ struct WindowMeta {
     makers: usize,
 }
 
-/// Pair label as a file name: `ORCA/USDC` becomes `ORCA_USDC`.
-pub fn pair_slug(pair: &str) -> String {
-    pair.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect()
+/// Every wallet address and account key held for the makers.
+pub fn wallet_strings(makers: &[crate::makers::MakerAccount]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in makers {
+        out.extend([m.account.clone(), m.admin.clone(), m.withdraw_authority.clone()]);
+        out.extend(m.quoting_authorities.iter().cloned());
+    }
+    out.retain(|w| !w.is_empty());
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Fail if any file under `dir` contains one of `wallets`.
+pub fn find_wallets(dir: &Path, wallets: &[String]) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            find_wallets(&path, wallets)?;
+            continue;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(&path)?).into_owned();
+        if wallets.iter().any(|w| text.contains(w.as_str())) {
+            bail!("{} contains a maker wallet address", path.display());
+        }
+    }
+    Ok(())
 }
 
 /// Round every decimal in a JSON value to `SIG_DIGITS` significant digits. Integers are untouched.
@@ -141,12 +162,16 @@ pub async fn write_snapshot(store: &Store, opts: &ExportOptions) -> Result<Expor
     let db_copy = std::env::temp_dir().join(format!("flint-publish-{}.db", std::process::id()));
     remove_db_files(&db_copy);
     let result = async {
+        // Every wallet the database knows, read before trimming, to check the output against.
+        let wallets = wallet_strings(&store.maker_accounts().await?);
         store.copy_to(&db_copy).await.context("copy database")?;
         let published = Store::open_file(&db_copy).await?;
         published.trim_for_publishing(cutoff(opts.now)).await.context("trim database")?;
         let r = write_all(&published, opts, &tmp).await;
         published.pool.close().await;
-        r
+        let summary = r?;
+        find_wallets(&tmp, &wallets).context("wallet check")?;
+        Ok(summary)
     }
     .await;
     remove_db_files(&db_copy);
@@ -202,40 +227,15 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
 
     let mut window_meta = Vec::new();
     for (key, label, since) in &windows {
-        let makers = maker_rows(store, *since).await?;
-        w.write(&format!("{key}/makers.json"), &makers)?;
+        w.write(&format!("{key}/overview.json"), &overview(store, *since).await?)?;
         w.write(&format!("{key}/coverage.json"), &coverage_json(store, *since).await?)?;
-        for m in &makers {
-            let id = m.maker_id;
-            let report = maker_report(store, Some(id), None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, *since).await?;
-            let pnl = maker_pnl(store, id, PNL_POINTS, *since).await?;
-            let fills = recent_fills(store, Some(id), None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, RECENT_FILLS, *since).await?;
-            for p in report.pairs.iter().filter(|p| p.source.is_some()) {
-                let chart = chart_data(store, id, &p.pair, CHART_FILLS, *since).await?;
-                w.write(&format!("{key}/chart/{id}/{}.json", pair_slug(&p.pair)), &chart)?;
-            }
-            w.write(
-                &format!("{key}/maker/{id}.json"),
-                &json!({
-                    "markouts": report,
-                    "pnl": pnl,
-                    "fills": {
-                        "horizons": DEFAULT_HORIZONS,
-                        "max_age_s": DEFAULT_MAX_AGE_S,
-                        "fills": fills.fills,
-                        "unpriced_left_out": fills.unpriced_left_out,
-                    },
-                }),
-            )?;
-        }
-        let fills = store.coverage(*since).await?.fills;
         window_meta.push(WindowMeta {
             key: key.clone(),
             label: label.clone(),
             start: *since,
             end,
-            fills,
-            makers: makers.len(),
+            fills: store.coverage(*since).await?.fills,
+            makers: store.maker_summary(*since).await?.len(),
         });
     }
 
@@ -293,8 +293,26 @@ mod tests {
     }
 
     #[test]
-    fn slugs_are_file_safe() {
-        assert_eq!(pair_slug("ORCA/USDC"), "ORCA_USDC");
-        assert_eq!(pair_slug("USD1/USDC"), "USD1_USDC");
+    fn wallet_scan_finds_addresses_in_nested_files() {
+        let makers = vec![crate::makers::MakerAccount {
+            maker_id: 1,
+            account: "AcctAcctAcctAcctAcctAcctAcctAcct1111".into(),
+            admin: "AdminAdminAdminAdminAdminAdminAdmin111".into(),
+            withdraw_authority: "WithdrawWithdrawWithdrawWithdraw1111".into(),
+            quoting_authorities: vec!["QuoterQuoterQuoterQuoterQuoter11111".into()],
+        }];
+        let wallets = wallet_strings(&makers);
+        assert_eq!(wallets.len(), 4);
+
+        let dir = std::env::temp_dir().join(format!("flint-wallet-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("30d")).unwrap();
+        std::fs::write(dir.join("meta.json"), r#"{"pairs":["ORCA/USDC"]}"#).unwrap();
+        std::fs::write(dir.join("30d").join("overview.json"), r#"{"fills":[{"signature":"abc"}]}"#).unwrap();
+        assert!(find_wallets(&dir, &wallets).is_ok());
+
+        std::fs::write(dir.join("30d").join("leak.json"), r#"{"x":"QuoterQuoterQuoterQuoterQuoter11111"}"#).unwrap();
+        assert!(find_wallets(&dir, &wallets).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

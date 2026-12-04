@@ -177,112 +177,19 @@ a {
 
 .layout {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 48px;
   margin-top: 36px;
   align-items: start;
 }
 
-/* Maker list: a narrow column of large condensed IDs, read like a ranking. */
-.makers h2 {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
+/* The live feed (local API only) sits in a side column. */
+.layout[data-side] {
+  grid-template-columns: 248px minmax(0, 1fr);
 }
 
-.makers .hint {
-  margin: 2px 0 12px;
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-.makers ol {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--rule);
-}
-
-.makers li {
-  border-bottom: 1px solid var(--rule);
-}
-
-.makers button,
-.makers .maker-row {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  grid-template-rows: auto auto;
-  column-gap: 12px;
-  width: 100%;
-  padding: 10px 12px 10px 16px;
-  border: 0;
-  border-left: 0;
-  box-shadow: none;
-  outline: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-/* Loading rows: the same box as a maker row, with faint bars for the text. */
-.makers .placeholder .maker-meta,
-.makers .placeholder .maker-score {
-  width: 70%;
-  /* Bars drawn short of the line height, so a loading row is exactly as tall as a real one. */
-  background: linear-gradient(var(--sheet), var(--sheet)) center / 100% 70% no-repeat;
-}
-
-.makers .placeholder .maker-score {
-  width: 40%;
-}
-
-.makers button:hover {
-  background: var(--sheet);
-}
-
-.makers button:focus,
-.makers button:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-.makers button[aria-current='true'] {
-  border-left: 0;
-  background: var(--selected);
-}
-
-.makers button[aria-current='true']:focus,
-.makers button[aria-current='true']:focus-visible {
-  background: var(--selected);
-}
-
-.maker-id {
-  grid-row: span 2;
-  align-self: center;
-  font-size: 2rem;
-  line-height: 1;
-  font-weight: 500;
-  font-family: var(--display);
-  font-variant-numeric: tabular-nums;
-}
-
-.maker-meta {
-  overflow: hidden;
-  font-size: 0.75rem;
-  color: var(--muted);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.maker-score {
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-
-/* Maker view */
-.maker-title {
+/* Venue view */
+.venue-title {
   margin: 0;
   font-size: 3.25rem;
   line-height: 1.05;
@@ -291,13 +198,13 @@ a {
   letter-spacing: -0.01em;
 }
 
-.maker-summary {
+.venue-summary {
   margin: 12px 0 0;
   max-width: 68ch;
   font-size: 1.0625rem;
 }
 
-.maker-summary strong {
+.venue-summary strong {
   font-weight: 600;
   white-space: nowrap;
 }
@@ -503,36 +410,19 @@ tbody th {
     padding: 24px 16px 40px;
   }
 
-  .layout {
+  .layout,
+  .layout[data-side] {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
     margin-top: 24px;
   }
 
-  .makers ol {
-    display: flex;
-    gap: 0;
-    overflow-x: auto;
-    border: 1px solid var(--rule);
-  }
-
-  .makers li {
-    flex: 0 0 auto;
-    border-bottom: 0;
-    border-right: 1px solid var(--rule);
-  }
-
-  .makers button,
-  .makers .maker-row {
-    min-width: 170px;
-  }
-
-  .maker-title {
+  .venue-title {
     font-size: 2.5rem;
   }
 }
 
-/* Sidebar: maker list, wallet lookup, live feed stacked. */
+/* Sidebar: the live feed. */
 .side {
   display: grid;
   /* Let the column, not its widest child, set the width. */
@@ -542,14 +432,6 @@ tbody th {
   align-content: start;
 }
 
-.side-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
-  gap: 32px;
-}
-
-.lookup label,
 .live h2 {
   display: block;
   margin: 0;
@@ -557,24 +439,6 @@ tbody th {
   font-weight: 600;
 }
 
-.lookup-row {
-  display: flex;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.lookup input {
-  flex: 1;
-  min-width: 0;
-  padding: 7px 8px;
-  border: 1px solid var(--rule);
-  background: var(--sheet);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.8125rem;
-}
-
-.lookup button[type='submit'],
 .toggle {
   padding: 6px 12px;
   border: 1.5px solid var(--ink);
@@ -586,36 +450,9 @@ tbody th {
   cursor: pointer;
 }
 
-.lookup button[type='submit']:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 .toggle[aria-pressed='true'] {
   background: none;
   color: var(--ink);
-}
-
-.link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--good);
-  font: inherit;
-  font-size: 0.8125rem;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.lookup > .link {
-  margin-top: 6px;
-}
-
-.lookup-msg {
-  margin: 8px 0 0;
-  font-size: 0.8125rem;
-  color: var(--muted);
 }
 
 .live-head {
@@ -646,133 +483,9 @@ tbody th {
   border-bottom: 1px solid var(--rule);
 }
 
-.live-list li button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.live-list li.mine button {
-  font-weight: 600;
-}
-
 .live-list .when {
   color: var(--muted);
   white-space: nowrap;
-}
-
-.block-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-.picker-label {
-  white-space: nowrap;
-}
-
-.picker-control {
-  position: relative;
-}
-
-.picker-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 9.5rem;
-  padding: 6px 12px 6px 10px;
-  border: 1px solid var(--rule);
-  background: var(--sheet);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.picker-trigger:hover {
-  border-color: var(--muted);
-}
-
-.picker-value {
-  flex: 1;
-  text-align: left;
-}
-
-.picker-chevron {
-  flex: 0 0 auto;
-  display: block;
-  color: var(--muted);
-  transition: transform 160ms ease;
-}
-
-.picker.is-open .picker-chevron {
-  transform: rotate(180deg);
-  color: var(--ink);
-}
-
-.picker-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border: 1px solid var(--rule);
-  background: var(--sheet);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-}
-
-.picker-option {
-  display: block;
-  width: 100%;
-  padding: 8px 12px;
-  border: 0;
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.8125rem;
-  text-align: left;
-  cursor: pointer;
-}
-
-.picker-option:hover {
-  background: var(--paper);
-}
-
-.picker-option[aria-selected='true'] {
-  background: var(--selected);
-  font-weight: 600;
-}
-
-.chart-box {
-  height: 360px;
-  margin-top: 4px;
-  border: 1px solid var(--rule);
-}
-
-.block .chart-box + .note,
-.block .scroll + .chart-box {
-  margin-top: 14px;
-}
-
-.key {
-  font-weight: 600;
 }
 
 td.strong {
@@ -786,8 +499,6 @@ h3 {
 }
 
 .num,
-.maker-score,
-.maker-meta,
 .time,
 .curve svg text,
 .live-list .when {
@@ -798,21 +509,8 @@ thead th {
   font-size: 0.75rem;
 }
 
-/* While the next maker loads, the previous one stays in place, dimmed. */
-.maker[data-stale] {
-  opacity: 0.55;
-  transition: opacity 120ms ease;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .maker[data-stale] {
-    transition: none;
-  }
-}
-
-/* Empty states hold the same space as the charts they replace. */
-.curve-empty,
-.chart-empty {
+/* The empty state holds the same space as the curve it replaces. */
+.curve-empty {
   display: grid;
   place-items: center;
   color: var(--muted);
@@ -824,84 +522,13 @@ thead th {
   min-height: 463px;
 }
 
-.curve-empty p,
-.chart-empty p {
+.curve-empty p {
   max-width: 44ch;
   margin: 0;
   padding: 0 16px;
 }
 
-/* Sticky maker bar: a zero height sticky anchor with an overlay, so showing it never moves the page. */
-.maker-bar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  height: 0;
-}
-
-.maker-bar-inner {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 20px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper);
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(-4px);
-  transition:
-    opacity 120ms ease,
-    transform 120ms ease,
-    visibility 0s linear 120ms;
-}
-
-.maker-bar-inner[data-shown] {
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  transition:
-    opacity 120ms ease,
-    transform 120ms ease;
-}
-
-.maker-bar-name {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-family: var(--display);
-  font-size: 1.25rem;
-  font-weight: 600;
-}
-
-.maker-bar-stats {
-  min-width: 0;
-  font-family: var(--mono);
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-.maker-bar-stats strong {
-  font-weight: 600;
-}
-
-.maker-bar-top {
-  margin-left: auto;
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .maker-bar-inner,
-  .maker-bar-inner[data-shown] {
-    transition: none;
-    transform: none;
-  }
-}
-
-/* Desktop: the maker list stays in view while the page scrolls. */
+/* Desktop: the live feed stays in view while the page scrolls. */
 @media (min-width: 821px) {
   .side {
     position: sticky;
@@ -912,13 +539,8 @@ thead th {
   }
 }
 
-/* Empty chart box matches a drawn chart plus its one line note (360 + 36). */
-.chart-empty {
-  height: 396px;
-}
-
-/* Two lines reserved, so makers with a one line summary don't pull the page up. */
-.maker-summary {
+/* Two lines reserved, so a one line summary doesn't pull the page up. */
+.venue-summary {
   min-height: 3em;
 }
 
@@ -946,7 +568,6 @@ td.thin {
   color: var(--muted);
 }
 
-
 /* Byline and headline under the title. */
 .masthead .byline {
   margin-top: 4px;
@@ -961,26 +582,16 @@ td.thin {
   color: var(--ink);
 }
 
-.headline a {
-  white-space: nowrap;
-}
-
 .snapshot .partial {
   margin-top: 4px;
   color: var(--ink);
 }
 
-.maker-head {
+.venue-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 16px;
-}
-
-.maker-account {
-  font-family: var(--mono);
-  font-size: 0.875rem;
-  color: var(--muted);
 }
 
 .curve-note {
@@ -999,11 +610,12 @@ td.thin {
 }
 
 /*
- * Wide screens: center the main column on the window and hang the maker list
- * in the left margin, so the heavy content sits in the middle. The page itself
- * becomes the grid (the layout wrapper steps aside) so the list starts level
- * with the title instead of below the masthead. Below this width there is no
- * margin to hang the list in, and the two column layout above applies.
+ * Wide screens: center the main column on the window and hang the live feed
+ * (when there is one) in the left margin, so the heavy content sits in the
+ * middle. The page itself becomes the grid (the layout wrapper steps aside) so
+ * the feed starts level with the title instead of below the masthead. Below
+ * this width there is no margin to hang it in, and the two column layout above
+ * applies.
  */
 @media (min-width: 1640px) {
   .page {
@@ -1028,39 +640,14 @@ td.thin {
     margin-top: 36px;
   }
 
-  /*
-   * Spans the masthead, error, main and footer rows, and fills the window
-   * height (less the page's top and bottom padding) with the list centered in
-   * it, so it sits in the middle of the screen on load and while scrolling.
-   * When the list is taller than the window the outer rows shrink to nothing
-   * and the sidebar scrolls on its own.
-   */
+  /* Spans the masthead, error, main and footer rows and stays in view while the page scrolls. */
   .layout > .side {
     grid-column: 1;
     grid-row: 1 / span 4;
+    align-self: start;
     justify-self: end;
     width: 248px;
     margin-right: 40px;
     top: 40px;
-    height: calc(100vh - 80px);
-    max-height: none;
-    /* Equal space above and below the list and wallet box; the live feed
-       hangs in the lower space, so new fills never move the list. */
-    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 0;
   }
-
-  .layout > .side > .side-main {
-    grid-row: 2;
-  }
-
-  .layout > .side > .live {
-    grid-row: 3;
-    align-self: start;
-    margin-top: 32px;
-  }
-}
-
-.makers .makers-note {
-  margin-top: 10px;
 }

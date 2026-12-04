@@ -4,7 +4,7 @@ import { fillTime, usd } from './format'
 
 const KEEP = 12
 
-export function LiveFeed({ selected, onSelect }: { selected: number | null; onSelect: (id: number) => void }) {
+export function LiveFeed() {
   const [on, setOn] = useState(false)
   const [state, setState] = useState<'idle' | 'connecting' | 'open' | 'error'>('idle')
   const [fills, setFills] = useState<LiveFill[]>([])
@@ -46,10 +46,10 @@ export function LiveFeed({ selected, onSelect }: { selected: number | null; onSe
       {fills.length > 0 && (
         <ol className="live-list">
           {fills.map((f) => (
-            <li key={`${f.signature}:${f.event_index}`} className={f.maker_id === selected ? 'mine' : undefined}>
-              <button type="button" onClick={() => onSelect(f.maker_id)}>
-                Maker {f.maker_id} {f.side > 0 ? 'bought' : 'sold'} {f.pair.split('/')[0]} for {usd(f.quote_atoms / 1e6)}
-              </button>
+            <li key={`${f.signature}:${f.event_index}`}>
+              <span>
+                A maker {f.side > 0 ? 'bought' : 'sold'} {f.pair.split('/')[0]} for {usd(f.quote_atoms / 1e6)}
+              </span>
               <span className="when">{fillTime(f.ts).replace(' UTC', '')}</span>
             </li>
           ))}

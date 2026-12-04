@@ -1,22 +1,28 @@
 # Flint maker markouts
 
-Where the price went after each Flint Spot market maker's fills: a markout curve per maker, fills on a price chart, realized PnL, all decoded from public Solana data.
+Where the price went after Flint Spot market maker fills, pooled across every maker: a venue wide markout curve, adverse selection by fill size, markouts by pair, and the latest fills, all decoded from public Solana data. No maker is shown on its own.
 
 **Live demo:** [maker-markouts.pages.dev](https://maker-markouts.pages.dev)
 
 **60 second video:** _link coming_
 
-**Headline:** maker 9 earns a few bps at the fill, but its larger fills give that edge back within seconds while its small fills keep earning: larger takers tend to know where the price is going. The live page writes its headline from the current data and leaves out any claim resting on fewer than 30 fills.
+**Headline:** the page writes it from the current data, for example "Across all makers on Flint, fills keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 30s." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
 
 **Data:** the hosted page is a static snapshot refreshed daily at 06:00 UTC. It shows the last 30 days by default; an "All history" toggle appears once more than 30 days have been collected. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
 
 Built as a portfolio piece for the Flint Labs full stack engineer role. **Not affiliated with Flint Labs.**
 
-![Maker 9's markout curve and price chart](docs/screenshot.png)
+## What it shows
 
-## What it found
+* **Spread captured** at the fill, and the **markout** at 1s, 5s, 30s, 1m and 5m, notional weighted across all makers, with the plain average per fill as a dashed line. The gap between the two lines is size: when the weighted line sits below the dashed one, large fills did worse than small ones.
+* **Adverse selection by fill size**: the same markouts split into under $10, $10 to $100, $100 to $1k and $1k and up.
+* **By pair**: fills, notional, markouts, the number of makers that traded it, and the Binance reference used.
 
-From the first week of data (Nov 2026, before the hosted snapshot). Over 7 days of ORCA/USDC (nearly 4,000 fills), maker 9 earns spread: **+6.2 bps** at the fill and **+5.3 bps** a minute later, notional weighted. The plain average per fill is far higher (+11.7 and +24.0 bps), so its small fills do well and its large fills do noticeably worse. Split by size, fills under $100 earn about +7 to +9 bps at the fill and +23 to +34 bps a minute later, while fills of $100 to $1k start at +7.5 bps and fall to about zero within 30 seconds: larger takers tend to know where the price is going. Maker 5 on WSOL/USDC sits at about **−2 bps** at every horizon, which looks like a steady pricing offset rather than adverse selection.
+## Who is hidden
+
+No page, file or API response carries a maker ID, a maker wallet or per maker PnL. Old `?maker=N` links load the overview.
+
+A pair or fill size is also held back when it is too easy to tell who is behind it: fewer than 3 distinct makers, or one maker above 70% of its notional (`indexer/src/guard.rs`, with tests). It is listed under "Not enough makers to show" with a fill count and no markouts. Its fills are also left out of the totals, the other table and the latest fills, so it can't be recovered by subtraction; removing them can push another group under the limits, so the check repeats until it settles. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
 
 ## Run locally (live mode)
 
@@ -30,15 +36,17 @@ Needs [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 20 or later. T
 ./scripts/start.sh
 ```
 
-The first run builds the API and the page (a few minutes), then serves both at http://127.0.0.1:8080. Later runs start in seconds. Add `-Live` (or `LIVE=1`) to follow Flint's live fill stream; new fills are decoded on chain and appear in the sidebar.
+The first run builds the API and the page (a few minutes), then serves both at http://127.0.0.1:8080. Later runs start in seconds. Add `-Live` (or `LIVE=1`) to follow Flint's live fill stream; new fills are decoded on chain and appear in a "Live fills" list beside the page (without maker names).
 
 ## What's on the page
 
-* Maker list with each maker's markout at 1 minute; makers are shown as "Maker N" only, never by wallet
-* Markout curve at 0, 1s, 5s, 30s, 1m and 5m: notional weighted, with the plain average for comparison
-* The same markouts split by fill size (under $10 to $1k and up); figures resting on fewer than 30 fills are greyed
-* Fills on the reference price, realized PnL per pair, and the latest fills with Solscan transaction links
-* Coverage line stating how much was decoded and what is priced
+* A headline sentence about the venue, written from the data
+* Markout curve at 0, 1s, 5s, 30s, 1m and 5m: notional weighted across all makers, with the plain average for comparison
+* Adverse selection by fill size (under $10 to $1k and up); figures resting on fewer than 30 fills are greyed
+* By pair: makers, fills, notional, markouts, Binance reference
+* Latest fills: time, pair, side, price, notional, markouts and a Solscan transaction link
+* "Not enough makers to show": pairs and sizes held back, with fill counts only
+* Coverage line: "X% of swaps decoded for <date range>", for the window being shown
 
 Priced pairs: ORCA, WSOL, WIF, BOME, RENDER and PUMP against USDC. Stablecoins, tokenized stocks and tokens without a Binance market are listed but not scored.
 
@@ -61,9 +69,11 @@ Flint public API             Solana RPC              Binance public data
 1. **List.** Flint's public API lists fill signatures per pair.
 2. **Decode.** The indexer fetches each transaction and decodes Flint's own event log: the program calls itself with tag `8`, and each `matchV2` event names the maker, the spots and the exact atoms. Tests check on real mainnet transactions that maker amounts plus the fee equal what the taker paid.
 3. **Price.** Binance trades are bucketed per second; USDT markets are converted to USDC at the same second (USDT traded about 12 bps above USDC).
-4. **Serve.** The API computes markouts and PnL on request; the page draws them.
+4. **Serve.** The API computes venue wide markouts on request; the page draws them.
 
-Makers are numeric IDs on chain, not wallets. The indexer stores each maker's account and keys for internal use, but the page and the exported files never include them.
+The decode queue runs oldest first, so the swaps inside the visible window (older than the snapshot delay) are decoded before anything newer, and coverage for the window fills in from its start. Runs keep to the same limits as before (`--rps 3`, `--max-decode 6000` in the workflow).
+
+Makers are numeric IDs on chain, not wallets. The indexer stores each maker's id, account and keys for internal use, but the page and the exported files never include them.
 
 ## Markout
 
@@ -86,7 +96,7 @@ cd ../web
 $env:VITE_DATA_MODE = "static"; npm run build    # dist/ is the whole site
 ```
 
-Output: `meta.json`, then per window (`30d`, `all`): `makers.json`, `coverage.json`, `maker/<id>.json` (markouts, size buckets, realized PnL, recent fills) and `chart/<id>/<pair>.json`. The snapshot is built from a trimmed copy of the database: only fills older than `SNAPSHOT_DELAY_DAYS` (7, in `indexer/src/export.rs`), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
+Output: `meta.json`, then per window (`30d`, `all`): `overview.json` (venue wide markouts, size buckets, by pair, held back groups, latest fills) and `coverage.json`. The snapshot is built from a trimmed copy of the database: only fills older than `SNAPSHOT_DELAY_DAYS` (7, in `indexer/src/export.rs`), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
 
 ### Daily refresh on GitHub Actions and Cloudflare Pages (free)
 
@@ -107,10 +117,10 @@ Costs stay at zero: Actions minutes are free for public repos (2,000 a month for
 
 ```powershell
 cd indexer
-cargo test                                  # 33 tests: decoder, prices, markouts, PnL, idempotent storage
+cargo test                                  # 46 tests: decoder, prices, markouts, anonymity guard, queue order, idempotent storage
 cargo run -- backfill --pair ORCA/USDC      # list and decode fills into indexer/data/flint.db
 cargo run -- prices --pair ORCA/USDC        # fetch Binance prices around those fills
-cargo run -- markouts --maker 9             # print markouts in the terminal
+cargo run -- markouts                       # print venue wide markouts in the terminal
 
 $env:PORT = "8787"                          # the dev page forwards /api here
 cargo run --bin flint-api                   # also reads DATABASE_URL and LIVE=1
@@ -128,10 +138,10 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 
 * Only fills Flint's public API lists are indexed; history beyond about 30 days isn't available there.
 * ORCA trades thinly on Binance, so short horizons skip some fills.
-* Pricing is Binance only, so stablecoin pairs (USDT, PYUSD, USD1, USDG, USDE, EURC), QQQX and tokens without a Binance market (SKR, ME, GRASS, POPCAT) are unpriced. Makers that trade only those (7, 1 and 0 at the moment) show no markouts.
+* Pricing is Binance only, so stablecoin pairs (USDT, PYUSD, USD1, USDG, USDE, EURC), QQQX and tokens without a Binance market (SKR, ME, GRASS, POPCAT) are unpriced. Fills on those pairs are counted but not scored.
 * USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
-* The hosted snapshot is a partial sample until the decode queue clears (each daily run decodes up to 20,000 transactions, newest first); the page says how much is decoded.
-* PnL is price only: no rebates or fees outside Flint's match events, no transaction costs, no hedges on other venues.
-* PnL is realized only, starting from a maker's first indexed fill, so it covers the fills shown, not a maker's whole book. Open positions are not published.
+* The hosted snapshot is a partial sample until the decode queue clears (each daily run decodes up to 6,000 transactions, oldest first); the page says what share of the visible window is decoded.
+* Pairs and fill sizes with fewer than 3 makers, or one maker above 70% of the notional, are not scored. With few active makers, much of the page can sit under "Not enough makers to show".
+* Figures are price only: no rebates or fees outside Flint's match events, no transaction costs, no hedges on other venues. There is no PnL view; PnL pooled across makers isn't meaningful.
 
 Not affiliated with, endorsed by, or connected to Flint Labs.

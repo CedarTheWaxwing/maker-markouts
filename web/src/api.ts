@@ -1,4 +1,6 @@
-// Types and fetchers for the Rust API (indexer/src/bin/flint-api.rs).
+// Types and fetchers for the Rust API (indexer/src/bin/flint-api.rs) and the
+// static snapshot (indexer/src/export.rs). Every figure pools all makers: no
+// type here carries a maker.
 
 export type HorizonStat = {
   horizon_s: number
@@ -9,43 +11,14 @@ export type HorizonStat = {
   skipped: number
 }
 
-export type MakerRow = {
-  /** Makers are published by index only, never by wallet address. */
-  maker_id: number
-  fills: number
-  priced_fills: number
-  notional: number
-  /** Notional on pairs with a reference price; the list is sorted by it. */
-  priced_notional: number
-  first_ts: number | null
-  last_ts: number | null
-  pairs: string[]
-  horizons: number[]
-  markouts: (number | null)[]
-}
-
 export type PairReport = {
   pair: string
-  source: string | null
+  source: string
+  /** Distinct makers that traded the pair. A count only. */
+  makers: number
   fills: number
   notional: number
-  first_ts: number
-  last_ts: number
   stats: HorizonStat[]
-}
-
-export type MakerReport = {
-  maker_id: number
-  horizons: number[]
-  max_age_s: number
-  fills: number
-  priced_fills: number
-  notional: number
-  first_ts: number | null
-  last_ts: number | null
-  pairs: PairReport[]
-  overall: HorizonStat[]
-  by_size: SizeReport[]
 }
 
 export type SizeReport = {
@@ -57,11 +30,35 @@ export type SizeReport = {
   stats: HorizonStat[]
 }
 
+/** A pair with no reference price: fill count only. */
+export type UnpricedPair = { pair: string; fills: number }
+
+/** A pair or fill size held back for lack of makers: fill count only. */
+export type HiddenGroup = { kind: 'pair' | 'size'; label: string; fills: number }
+
+export type VenueReport = {
+  horizons: number[]
+  max_age_s: number
+  /** Every decoded fill in the window, shown or not. */
+  fills: number
+  /** Distinct makers active in the window. A count only. */
+  makers: number
+  first_ts: number | null
+  last_ts: number | null
+  /** Fills behind the figures: priced, and not held back. */
+  shown_fills: number
+  notional: number
+  pairs: PairReport[]
+  unpriced: UnpricedPair[]
+  hidden: HiddenGroup[]
+  overall: HorizonStat[]
+  by_size: SizeReport[]
+}
+
 export type FillView = {
   signature: string
   event_index: number
   ts: number
-  maker_id: number
   pair: string
   side: 1 | -1
   price: number
@@ -74,9 +71,11 @@ export type FillsResponse = {
   horizons: number[]
   max_age_s: number
   fills: FillView[]
-  /** Fills on unpriced pairs skipped because the maker also has priced ones. */
-  unpriced_left_out?: number
+  /** Fills in the window left out: no reference price, or too few makers. */
+  left_out: number
 }
+
+export type Overview = { markouts: VenueReport; fills: FillsResponse }
 
 export type Coverage = {
   indexing: {
@@ -90,37 +89,13 @@ export type Coverage = {
     oldest_us: number | null
     newest_us: number | null
   }
-  pairs: { pair: string; fills: number; notional: number; source: string | null }[]
-}
-
-/** Realized PnL only: open positions (inventory, cost, mark) are not published. */
-export type PnlPoint = { ts: number; realized: number }
-
-export type PairPnl = {
-  pair: string
-  base: string
-  fills: number
-  pnl: {
-    realized: number
-    bought_base: number
-    sold_base: number
-    series: PnlPoint[]
-  }
-}
-
-export type ChartData = {
-  pair: string
-  source: string | null
-  prices: [number, number][]
-  step_s: number
-  fills: { ts: number; side: 1 | -1; price: number; notional: number }[]
+  pairs: { pair: string; fills: number; source: string | null }[]
 }
 
 export type LiveFill = {
   signature: string
   event_index: number
   ts: number
-  maker_id: number
   pair: string
   side: 1 | -1
   base_atoms: number
@@ -156,8 +131,6 @@ export type Meta = {
   horizons: number[]
 }
 
-type MakerFile = { markouts: MakerReport; pnl: PairPnl[]; fills: FillsResponse }
-
 // Static mode reads one window folder at a time (`30d` or `all`).
 let windowKey = '30d'
 export const setDataWindow = (key: string) => {
@@ -177,29 +150,18 @@ function getStatic<T>(path: string): Promise<T> {
   return p as Promise<T>
 }
 
-const pairSlug = (pair: string) => pair.replace(/[^A-Za-z0-9.]/g, '_')
-const makerFile = (id: number) => getStatic<MakerFile>(`${windowKey}/maker/${id}.json`)
-
 const liveApi = {
-  makers: () => get<MakerRow[]>('/api/makers'),
-  markouts: (id: number) => get<MakerReport>(`/api/makers/${id}/markouts`),
-  fills: (id: number, limit = 50) => get<FillsResponse>(`/api/makers/${id}/fills?limit=${limit}`),
+  overview: () => get<Overview>('/api/overview'),
   coverage: () => get<Coverage>('/api/coverage'),
   health: () => get<{ ok: boolean; live: boolean }>('/api/health'),
-  pnl: (id: number) => get<PairPnl[]>(`/api/makers/${id}/pnl`),
-  chart: (id: number, pair: string) => get<ChartData>(`/api/makers/${id}/chart?pair=${encodeURIComponent(pair)}`),
   meta: async (): Promise<Meta | null> => null,
 }
 
 const staticApi: typeof liveApi = {
-  makers: () => getStatic<MakerRow[]>(`${windowKey}/makers.json`),
-  markouts: (id) => makerFile(id).then((f) => f.markouts),
-  fills: (id) => makerFile(id).then((f) => f.fills),
+  overview: () => getStatic<Overview>(`${windowKey}/overview.json`),
   coverage: () => getStatic<Coverage>(`${windowKey}/coverage.json`),
   // No server, so no live stream.
   health: async () => ({ ok: true, live: false }),
-  pnl: (id) => makerFile(id).then((f) => f.pnl),
-  chart: (id, pair) => getStatic<ChartData>(`${windowKey}/chart/${id}/${pairSlug(pair)}.json`),
   meta: () => getStatic<Meta>('meta.json'),
 }
 

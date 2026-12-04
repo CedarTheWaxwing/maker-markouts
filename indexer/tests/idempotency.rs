@@ -94,6 +94,28 @@ async fn listing_twice_adds_nothing_and_widens_cursor() {
 }
 
 #[tokio::test]
+async fn queue_runs_oldest_first_so_the_visible_window_fills_before_newer_swaps() {
+    let store = memory_store().await;
+    // Times in microseconds; the snapshot cutoff sits at 1,000. Listed newest first, as Flint's API returns them.
+    let page = vec![
+        api_fill("newer_b", 2_000),
+        api_fill("newer_a", 1_500),
+        api_fill("visible_c", 900),
+        api_fill("visible_b", 500),
+        api_fill("visible_a", 100),
+    ];
+    store.enqueue_page("WSOL/USDC", &page).await.unwrap();
+
+    // A run too small for everything takes only swaps inside the visible window, oldest to newest.
+    assert_eq!(store.pending(3, 5).await.unwrap(), vec!["visible_a", "visible_b", "visible_c"]);
+    // Then the swaps newer than the cutoff, still oldest first.
+    assert_eq!(
+        store.pending(10, 5).await.unwrap(),
+        vec!["visible_a", "visible_b", "visible_c", "newer_a", "newer_b"]
+    );
+}
+
+#[tokio::test]
 async fn decoded_signatures_leave_the_queue() {
     let store = memory_store().await;
     let (d, raw) = fixture("single_spot2_takerbuy");

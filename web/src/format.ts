@@ -61,6 +61,17 @@ export function shortDate(ts: number): string {
   return day.format(ts * 1000)
 }
 
+/**
+ * Share of listed swaps that are decoded, as a whole percent. Rounds down so a
+ * window that isn't finished never reads 100%, and shows "<1" rather than 0 once
+ * anything is decoded.
+ */
+export function pctDecoded(decoded: number, listed: number): string {
+  if (listed <= 0) return '0'
+  const pct = Math.floor((decoded / listed) * 100)
+  return pct === 0 && decoded > 0 ? '<1' : String(pct)
+}
+
 /** "3 minutes ago", "5 hours ago", "2 days ago". */
 export function timeAgo(ts: number, now = Date.now() / 1000): string {
   const s = Math.max(0, now - ts)

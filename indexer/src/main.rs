@@ -7,7 +7,7 @@ use flint_indexer::decode::{decode_transaction, parse_rpc_json};
 use flint_indexer::export::{write_snapshot, ExportOptions};
 use flint_indexer::flint_api::{FlintApi, MAINNET_API, MAX_FILLS_PER_CALL};
 use flint_indexer::markouts::{HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
-use flint_indexer::report::{maker_report, reference_for, PRICE_LOOKBACK_S};
+use flint_indexer::report::{reference_for, venue_report, PRICE_LOOKBACK_S};
 use flint_indexer::prices::{bucket_last_per_second, merge_windows, Binance, PriceSource, BINANCE_DATA_API};
 use flint_indexer::rpc::{Rpc, PUBLIC_MAINNET_RPC};
 use flint_indexer::store::Store;
@@ -70,10 +70,8 @@ enum Cmd {
         #[arg(long, default_value = "WSOL/USDC")]
         pair: String,
     },
-    /// Print markouts per pair and overall.
+    /// Print venue wide markouts per pair and overall (pairs and sizes with too few makers are held back, as on the site).
     Markouts {
-        #[arg(long)]
-        maker: Option<i64>,
         #[arg(long)]
         pair: Option<String>,
         /// Comma separated horizons in seconds.
@@ -177,9 +175,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Prices { pair } => prices(&store, &pair).await?,
-        Cmd::Markouts { maker, pair, horizons, max_age } => {
-            markouts(&store, maker, pair.as_deref(), &horizons, max_age).await?
-        }
+        Cmd::Markouts { pair, horizons, max_age } => markouts(&store, pair.as_deref(), &horizons, max_age).await?,
         Cmd::Check { maker, pair, n } => check(&store, maker, pair.as_deref(), n).await?,
         Cmd::DecodeFile { .. } => unreachable!(),
     }
@@ -383,16 +379,22 @@ fn print_stats(title: &str, stats: &[HorizonStat]) {
     }
 }
 
-async fn markouts(store: &Store, maker: Option<i64>, pair: Option<&str>, horizons: &[i64], max_age: i64) -> Result<()> {
-    let r = maker_report(store, maker, pair, horizons, max_age, None).await?;
+async fn markouts(store: &Store, pair: Option<&str>, horizons: &[i64], max_age: i64) -> Result<()> {
+    let r = venue_report(store, pair, horizons, max_age, None).await?;
     for p in &r.pairs {
-        match &p.source {
-            Some(src) => print_stats(&format!("{}  ({} fills, source {src}, max age {max_age}s)", p.pair, p.fills), &p.stats),
-            None => println!("{}: {} fills, no price source (skipped)", p.pair, p.fills),
-        }
+        print_stats(
+            &format!("{}  ({} fills, {} makers, source {}, max age {max_age}s)", p.pair, p.fills, p.makers, p.source),
+            &p.stats,
+        );
+    }
+    for p in &r.unpriced {
+        println!("{}: {} fills, no price source (skipped)", p.pair, p.fills);
+    }
+    for h in &r.hidden {
+        println!("not enough makers to show {} {}: {} fills", h.kind, h.label, h.fills);
     }
     if r.pairs.len() > 1 {
-        print_stats(&format!("overall ({} of {} fills priced, notional weighted)", r.priced_fills, r.fills), &r.overall);
+        print_stats(&format!("overall ({} of {} fills shown, notional weighted)", r.shown_fills, r.fills), &r.overall);
     }
     for b in r.by_size.iter().filter(|b| b.fills > 0) {
         print_stats(&format!("size {}  ({} priced fills, ${:.0})", b.label, b.fills, b.notional), &b.stats);

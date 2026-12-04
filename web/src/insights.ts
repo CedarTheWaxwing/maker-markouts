@@ -1,8 +1,8 @@
-// Plain sentences drawn from a maker's report, so the headline stays true as
-// the snapshot refreshes. Every claim rests on at least MIN_FILLS fills; when
-// the data is thinner, the sentence is left out rather than hedged.
+// Plain sentences drawn from the venue wide report, so the headline stays true
+// as the snapshot refreshes. Every claim rests on at least MIN_FILLS fills;
+// when the data is thinner, the sentence is left out rather than hedged.
 
-import type { HorizonStat, MakerReport, SizeReport } from './api'
+import type { HorizonStat, SizeReport, VenueReport } from './api'
 import { bps, horizonLabel, MIN_FILLS } from './format'
 
 /** Horizon used to compare fill sizes. */
@@ -10,7 +10,9 @@ const SIZE_HORIZON = 30
 /** A gap smaller than this (in bps) is not worth a sentence. */
 const MIN_GAP = 2
 
-function solid(s: HorizonStat | undefined): s is HorizonStat & { bps: number } {
+type Solid = HorizonStat & { bps: number }
+
+function solid(s: HorizonStat | undefined): s is Solid {
   return !!s && s.bps !== null && s.fills >= MIN_FILLS
 }
 
@@ -18,34 +20,52 @@ function at(stats: HorizonStat[], h: number) {
   return stats.find((s) => s.horizon_s === h)
 }
 
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+/** 1000 -> "$1k", 250 -> "$250". */
+function dollars(v: number): string {
+  return v >= 1000 ? `$${v / 1000}k` : `$${v}`
+}
+
 /** "under $10" -> "fills under $10"; "$1k and up" -> "fills of $1k and up". */
 function sizePhrase(b: SizeReport): string {
   return b.label.toLowerCase().startsWith('under') ? `fills under ${b.label.slice(6)}` : `fills of ${b.label}`
 }
 
-function capitalize(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1)
+/** What the largest fills did between the fill and SIZE_HORIZON, when that bucket is shown and solid. */
+function largeFillsClause(r: VenueReport): string | null {
+  const top = r.by_size.find((b) => b.max_usd === null)
+  if (!top) return null
+  const start = at(top.stats, 0)
+  const later = at(top.stats, SIZE_HORIZON)
+  if (!solid(start) || !solid(later)) return null
+  const who = `fills over ${dollars(top.min_usd)}`
+  const when = `within ${horizonLabel(SIZE_HORIZON)}`
+  const gap = start.bps - later.bps
+  if (gap >= MIN_GAP) return `${who} give back ${gap.toFixed(1)} bps ${when}`
+  if (gap <= -MIN_GAP) return `${who} gain ${Math.abs(gap).toFixed(1)} bps ${when}`
+  return `${who} hold ${bps(later.bps)} bps at ${horizonLabel(SIZE_HORIZON)}`
 }
 
-/** What happened after the fill, across all priced fills. */
-function overallSentence(r: MakerReport): string | null {
+/** What happened after the fill across every shown fill, plus the large fill clause. */
+function overallSentence(r: VenueReport): string | null {
   const start = at(r.overall, 0)
   if (!solid(start)) return null
-  const later = r.overall.filter((s) => s.horizon_s > 0 && solid(s)) as (HorizonStat & { bps: number })[]
-  if (start.bps <= 0) {
-    return `Maker ${r.maker_id}'s fills start ${bps(start.bps)} bps against it at the fill.`
-  }
-  const gone = later.find((s) => s.bps <= 0)
-  if (gone) {
-    return `Maker ${r.maker_id} captures ${bps(start.bps)} bps at the fill and gives it all back within ${horizonLabel(gone.horizon_s)}.`
-  }
-  const last = later[later.length - 1]
-  if (!last) return `Maker ${r.maker_id} captures ${bps(start.bps)} bps at the fill.`
-  return `Maker ${r.maker_id} captures ${bps(start.bps)} bps at the fill and still holds ${bps(last.bps)} bps at ${horizonLabel(last.horizon_s)}.`
+  const lead = 'Across all makers on Flint, fills'
+  const last = [...r.overall].reverse().find((s) => s.horizon_s > 0 && solid(s)) as Solid | undefined
+  const tail = last ? ` and ${bps(last.bps)} bps at ${horizonLabel(last.horizon_s)}` : ''
+  const big = largeFillsClause(r)
+  const head =
+    start.bps > 0
+      ? `${lead} keep ${bps(start.bps)} bps at the fill${tail}`
+      : `${lead} start ${bps(start.bps)} bps against the maker at the fill${tail}`
+  return `${head}${big ? `; ${big}` : ''}.`
 }
 
-/** Smallest against largest size bucket, when both have enough fills. */
-function sizeSentence(r: MakerReport): string | null {
+/** Smallest against largest shown size bucket, when both have enough fills. */
+function sizeSentence(r: VenueReport): string | null {
   const ok = r.by_size.filter((b) => solid(at(b.stats, SIZE_HORIZON)))
   if (ok.length < 2) return null
   const small = ok[0]
@@ -60,18 +80,21 @@ function sizeSentence(r: MakerReport): string | null {
 }
 
 /** Pairs that lose at every horizon, each horizon resting on enough fills. */
-function pairSentence(r: MakerReport): string | null {
+function pairSentence(r: VenueReport): string | null {
   const under = r.pairs
-    .filter((p) => p.source && p.stats.length > 0 && p.stats.every((s) => solid(s) && s.bps < 0))
+    .filter((p) => p.stats.length > 0 && p.stats.every((s) => solid(s) && s.bps < 0))
     .map((p) => p.pair.split('/')[0])
   if (under.length === 0) return null
   const names = under.length === 1 ? under[0] : `${under.slice(0, -1).join(', ')} and ${under[under.length - 1]}`
   return `${names} ${under.length === 1 ? 'is' : 'are'} underwater at every horizon.`
 }
 
-/** The headline for a maker: up to three sentences, possibly none. */
-export function findings(r: MakerReport): string[] {
-  return [overallSentence(r), sizeSentence(r), pairSentence(r)].filter((s): s is string => s !== null)
+/** The headline for the venue: up to three sentences, possibly none. */
+export function findings(r: VenueReport): string[] {
+  const overall = overallSentence(r)
+  // The size comparison is folded into the first sentence when the top bucket allows it.
+  const size = overall && largeFillsClause(r) ? null : sizeSentence(r)
+  return [overall, size, pairSentence(r)].filter((s): s is string => s !== null)
 }
 
 /**
@@ -79,7 +102,7 @@ export function findings(r: MakerReport): string[] {
  * notional, the dashed one counts every fill once, so a solid line below the
  * dashed one means the larger fills did worse.
  */
-export function curveGap(r: MakerReport): string | null {
+export function curveGap(r: VenueReport): string | null {
   const last = [...r.overall].reverse().find((s) => solid(s) && s.mean_bps !== null)
   if (!last || last.mean_bps === null) return null
   const w = last.bps!

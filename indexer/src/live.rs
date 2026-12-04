@@ -19,11 +19,11 @@ use crate::store::Store;
 struct SubscribeFillsRequest {}
 
 #[derive(Debug, Clone, Serialize)]
+/// One new fill for the live feed. Carries no maker identity.
 pub struct LiveFill {
     pub signature: String,
     pub event_index: u32,
     pub ts: i64,
-    pub maker_id: u16,
     pub pair: String,
     pub side: i8,
     pub base_atoms: u64,
@@ -122,7 +122,6 @@ async fn handle(store: &Store, rpc: &Rpc, tx: &broadcast::Sender<LiveFill>, even
             signature: decoded.signature.clone(),
             event_index: f.event_index,
             ts: decoded.block_time.unwrap_or(0),
-            maker_id: f.maker_id,
             pair: fill_pair,
             side,
             base_atoms,

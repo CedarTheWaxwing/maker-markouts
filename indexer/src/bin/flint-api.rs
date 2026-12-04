@@ -1,12 +1,9 @@
 //! HTTP API over the indexed fills.
 //!
-//! Endpoints (all JSON, all read only):
+//! Endpoints (all JSON, all read only). Every figure pools all makers; no
+//! endpoint takes or returns a maker.
 //! * `GET /api/health`
-//! * `GET /api/makers` (leaderboard)
-//! * `GET /api/makers/{id}/markouts?horizons=0,1,5&max_age=60&pair=ORCA/USDC`
-//! * `GET /api/makers/{id}/fills?limit=100&pair=ORCA/USDC`
-//! * `GET /api/makers/{id}/pnl`
-//! * `GET /api/makers/{id}/chart?pair=ORCA/USDC`
+//! * `GET /api/overview` (venue wide markouts and the latest fills; the same as the static `overview.json`)
 //! * `GET /api/coverage`
 //! * `GET /api/live` (server sent events; only when started with `LIVE=1`)
 //!
@@ -16,21 +13,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use flint_indexer::live::LiveFill;
-use flint_indexer::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
-use flint_indexer::report::{chart_data, coverage_json, maker_pnl, maker_report, maker_rows, recent_fills};
+use flint_indexer::report::{coverage_json, overview};
 use flint_indexer::rpc::{Rpc, PUBLIC_MAINNET_RPC};
 use flint_indexer::store::Store;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tower_http::compression::CompressionLayer;
@@ -38,8 +34,6 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
-const MAX_HORIZON_S: i64 = 3600;
-const MAX_FILLS: usize = 1000;
 
 #[derive(Clone)]
 struct AppState {
@@ -85,95 +79,13 @@ impl AppState {
     }
 }
 
-#[derive(Deserialize)]
-struct MarkoutQuery {
-    horizons: Option<String>,
-    max_age: Option<i64>,
-    pair: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct FillsQuery {
-    limit: Option<usize>,
-    pair: Option<String>,
-    horizons: Option<String>,
-    max_age: Option<i64>,
-}
-
-fn parse_horizons(raw: Option<&str>) -> Result<Vec<i64>, ApiError> {
-    let Some(raw) = raw.filter(|s| !s.is_empty()) else { return Ok(DEFAULT_HORIZONS.to_vec()) };
-    let bad = || ApiError(StatusCode::BAD_REQUEST, format!("horizons must be comma separated seconds, 0 to {MAX_HORIZON_S}"));
-    let hs: Vec<i64> = raw.split(',').map(|s| s.trim().parse::<i64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
-    if hs.is_empty() || hs.len() > 12 || hs.iter().any(|h| !(0..=MAX_HORIZON_S).contains(h)) {
-        return Err(bad());
-    }
-    Ok(hs)
-}
-
-fn check_pair(pair: &Option<String>) -> Result<(), ApiError> {
-    match pair {
-        Some(p) if p.len() > 32 || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.') => {
-            Err(ApiError(StatusCode::BAD_REQUEST, "bad pair".into()))
-        }
-        _ => Ok(()),
-    }
-}
-
 async fn health(State(s): State<AppState>) -> Json<Value> {
     Json(json!({ "ok": true, "live": s.live.is_some() }))
 }
 
-async fn makers(State(s): State<AppState>) -> ApiResult {
+async fn overview_route(State(s): State<AppState>) -> ApiResult {
     let store = s.store.clone();
-    s.cached("makers".into(), || async move { maker_rows(&store, None).await }).await
-}
-
-async fn maker_markouts(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<MarkoutQuery>) -> ApiResult {
-    let horizons = parse_horizons(q.horizons.as_deref())?;
-    let max_age = q.max_age.unwrap_or(DEFAULT_MAX_AGE_S).clamp(1, 3600);
-    check_pair(&q.pair)?;
-    let key = format!("markouts:{id}:{horizons:?}:{max_age}:{:?}", q.pair);
-    let store = s.store.clone();
-    s.cached(key, || async move { maker_report(&store, Some(id), q.pair.as_deref(), &horizons, max_age, None).await })
-        .await
-}
-
-async fn maker_fills(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<FillsQuery>) -> ApiResult {
-    let horizons = parse_horizons(q.horizons.as_deref())?;
-    let max_age = q.max_age.unwrap_or(DEFAULT_MAX_AGE_S).clamp(1, 3600);
-    let limit = q.limit.unwrap_or(100).min(MAX_FILLS);
-    check_pair(&q.pair)?;
-    let key = format!("fills:{id}:{horizons:?}:{max_age}:{limit}:{:?}", q.pair);
-    let store = s.store.clone();
-    s.cached(key, || async move {
-        let fills = recent_fills(&store, Some(id), q.pair.as_deref(), &horizons, max_age, limit, None).await?;
-        anyhow::Ok(json!({
-            "horizons": horizons,
-            "max_age_s": max_age,
-            "fills": fills.fills,
-            "unpriced_left_out": fills.unpriced_left_out,
-        }))
-    })
-    .await
-}
-
-async fn maker_pnl_route(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
-    let store = s.store.clone();
-    s.cached(format!("pnl:{id}"), || async move { maker_pnl(&store, id, 800, None).await }).await
-}
-
-#[derive(Deserialize)]
-struct ChartQuery {
-    pair: Option<String>,
-}
-
-async fn maker_chart(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<ChartQuery>) -> ApiResult {
-    check_pair(&q.pair)?;
-    let Some(pair) = q.pair else {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "pair is required".into()));
-    };
-    let store = s.store.clone();
-    s.cached(format!("chart:{id}:{pair}"), || async move { chart_data(&store, id, &pair, 3000, None).await }).await
+    s.cached("overview".into(), || async move { overview(&store, None).await }).await
 }
 
 async fn live_route(State(s): State<AppState>) -> Result<Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
@@ -221,11 +133,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState { store, cache: Default::default(), live };
     let api = Router::new()
         .route("/api/health", get(health))
-        .route("/api/makers", get(makers))
-        .route("/api/makers/{id}/markouts", get(maker_markouts))
-        .route("/api/makers/{id}/fills", get(maker_fills))
-        .route("/api/makers/{id}/pnl", get(maker_pnl_route))
-        .route("/api/makers/{id}/chart", get(maker_chart))
+        .route("/api/overview", get(overview_route))
         .route("/api/live", get(live_route))
         .route("/api/coverage", get(coverage))
         .with_state(state);

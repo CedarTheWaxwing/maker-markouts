@@ -201,9 +201,17 @@ impl Store {
         Ok(added)
     }
 
+    /// The next signatures to decode, oldest first.
+    ///
+    /// The published site only shows swaps older than the snapshot delay, so
+    /// those must be decoded before anything newer. Every swap inside that
+    /// visible window is older than every swap outside it, so one ascending sort
+    /// by time does it: the visible window fills in from its oldest end, then
+    /// the newer swaps follow in the order they will become visible.
     pub async fn pending(&self, limit: i64, max_attempts: i64) -> Result<Vec<String>> {
         let rows = sqlx::query(
-            "SELECT signature FROM fill_queue WHERE status = 'pending' AND attempts < ? ORDER BY ts_us DESC LIMIT ?",
+            "SELECT signature FROM fill_queue WHERE status = 'pending' AND attempts < ?
+             ORDER BY ts_us ASC, signature ASC LIMIT ?",
         )
         .bind(max_attempts)
         .bind(limit)
