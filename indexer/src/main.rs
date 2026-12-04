@@ -70,7 +70,7 @@ enum Cmd {
         #[arg(long, default_value = "WSOL/USDC")]
         pair: String,
     },
-    /// Print venue wide markouts per pair and overall (pairs and sizes with too few makers are held back, as on the site).
+    /// Print venue wide markouts per pair and overall (pairs with a single maker are held back, as on the site).
     Markouts {
         #[arg(long)]
         pair: Option<String>,
@@ -391,11 +391,9 @@ async fn markouts(store: &Store, pair: Option<&str>, horizons: &[i64], max_age: 
         println!("{}: {} fills, no price source (skipped)", p.pair, p.fills);
     }
     for h in &r.hidden {
-        println!("not enough makers to show {} {}: {} fills", h.kind, h.label, h.fills);
+        println!("not enough makers to show {}: {} fills (still in the combined figures)", h.pair, h.fills);
     }
-    if r.pairs.len() > 1 {
-        print_stats(&format!("overall ({} of {} fills shown, notional weighted)", r.shown_fills, r.fills), &r.overall);
-    }
+    print_stats(&format!("all makers ({} of {} fills priced, notional weighted)", r.priced_fills, r.fills), &r.overall);
     for b in r.by_size.iter().filter(|b| b.fills > 0) {
         print_stats(&format!("size {}  ({} priced fills, ${:.0})", b.label, b.fills, b.notional), &b.stats);
     }

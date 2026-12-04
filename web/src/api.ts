@@ -33,24 +33,27 @@ export type SizeReport = {
 /** A pair with no reference price: fill count only. */
 export type UnpricedPair = { pair: string; fills: number }
 
-/** A pair or fill size held back for lack of makers: fill count only. */
-export type HiddenGroup = { kind: 'pair' | 'size'; label: string; fills: number }
+/** A priced pair held back because a single maker traded it: fill count only. */
+export type HiddenPair = { pair: string; fills: number }
 
 export type VenueReport = {
   horizons: number[]
   max_age_s: number
-  /** Every decoded fill in the window, shown or not. */
+  /** Every decoded fill in the window. */
   fills: number
   /** Distinct makers active in the window. A count only. */
   makers: number
   first_ts: number | null
   last_ts: number | null
-  /** Fills behind the figures: priced, and not held back. */
-  shown_fills: number
+  /** Fills on priced pairs: what the headline and the size buckets cover. */
+  priced_fills: number
+  /** Their notional in USDC. */
   notional: number
+  /** Priced pairs with at least two makers. */
   pairs: PairReport[]
   unpriced: UnpricedPair[]
-  hidden: HiddenGroup[]
+  /** Single maker pairs, held back from the table. Their fills still count in `overall` and `by_size`. */
+  hidden: HiddenPair[]
   overall: HorizonStat[]
   by_size: SizeReport[]
 }
@@ -71,7 +74,7 @@ export type FillsResponse = {
   horizons: number[]
   max_age_s: number
   fills: FillView[]
-  /** Fills in the window left out: no reference price, or too few makers. */
+  /** Fills in the window left out: no reference price, or a pair with a single maker. */
   left_out: number
 }
 

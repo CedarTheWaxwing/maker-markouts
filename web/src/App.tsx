@@ -10,10 +10,8 @@ import { applyTheme, readStoredTheme, type Theme } from './theme'
 
 const HEADLINE_HORIZON = 60
 
-/** The anonymity rule, as in indexer/src/guard.rs: a pair or size needs this many makers... */
-const MIN_MAKERS = 3
-/** ...and no maker above this share of its notional. */
-const MAX_SHARE_PCT = 70
+/** The pair rule, as in indexer/src/guard.rs: a pair is listed once this many distinct makers traded it. */
+const MIN_PAIR_MAKERS = 2
 
 /** Old links looked like ?maker=9. There are no maker pages now, so drop the parameter and show the overview. */
 function dropMakerParam() {
@@ -159,6 +157,7 @@ function VenueView({ overview }: { overview: Overview }) {
   const spread = report.overall.find((s) => s.horizon_s === 0)?.bps ?? null
   const minute = report.overall.find((s) => s.horizon_s === HEADLINE_HORIZON)?.bps ?? null
   const gap = curveGap(report)
+  const pricedPairs = report.pairs.length + report.hidden.length
 
   if (report.fills === 0) return <p className="empty">No fills in this window.</p>
 
@@ -168,16 +167,27 @@ function VenueView({ overview }: { overview: Overview }) {
         <h2 className="venue-title">All makers</h2>
       </div>
       <p className="venue-summary">
-        {count(report.shown_fills)} fills worth {usd(report.notional)} on {report.pairs.length}{' '}
-        {report.pairs.length === 1 ? 'pair' : 'pairs'}, {dateRange(report.first_ts, report.last_ts)} (UTC), from{' '}
-        {count(report.makers)} {report.makers === 1 ? 'maker' : 'makers'}.{' '}
+        {report.priced_fills > 0 ? (
+          <>
+            {count(report.priced_fills)} priced fills worth {usd(report.notional)} on {pricedPairs}{' '}
+            {pricedPairs === 1 ? 'pair' : 'pairs'}, {dateRange(report.first_ts, report.last_ts)} (UTC), from{' '}
+            {count(report.makers)} {report.makers === 1 ? 'maker' : 'makers'}.{' '}
+          </>
+        ) : (
+          <>
+            {count(report.fills)} fills in this window, {dateRange(report.first_ts, report.last_ts)} (UTC), from{' '}
+            {count(report.makers)} {report.makers === 1 ? 'maker' : 'makers'}.{' '}
+          </>
+        )}
         {spread !== null && minute !== null ? (
           <>
             Captured <strong className={tone(spread)}>{bps(spread)} bps</strong> at the fill and{' '}
             <strong className={tone(minute)}>{bps(minute)} bps</strong> a minute later.
           </>
+        ) : report.priced_fills === 0 ? (
+          'None of them is on a pair with a Binance reference price yet, so there is nothing to score.'
         ) : (
-          'No priced fills to show yet.'
+          'Too few of them have a reference trade within 60 seconds to score a minute out.'
         )}
       </p>
 
@@ -241,7 +251,7 @@ function VenueView({ overview }: { overview: Overview }) {
         <p className="note">
           Side is from the maker's view. {fills.left_out > 0 && (
             <>
-              {count(fills.left_out)} fills on pairs with no reference price, or with too few makers to show, are left out.{' '}
+              {count(fills.left_out)} fills on pairs with no reference price, or traded by a single maker, are left out.{' '}
             </>
           )}
           n/a: no reference trade in the prior 60 seconds.
@@ -297,7 +307,11 @@ function PairTable({ report }: { report: VenueReport }) {
           </table>
         </div>
       ) : (
-        <p className="empty">No pair has enough makers to show.</p>
+        <p className="empty">
+          {report.hidden.length > 0
+            ? `No pair was traded by at least ${MIN_PAIR_MAKERS} makers in this window, so none is listed. The figures above still cover all ${count(report.priced_fills)} priced fills.`
+            : 'No fills in this window are on a pair with a reference price, so there are no pairs to list.'}
+        </p>
       )}
       {report.unpriced.length > 0 && (
         <p className="note">
@@ -308,26 +322,19 @@ function PairTable({ report }: { report: VenueReport }) {
   )
 }
 
-/** Pairs and sizes the anonymity rule held back: a fill count and nothing else. */
+/** Pairs with a single maker, left out of the pair table: a fill count and nothing else. */
 function HiddenSection({ report }: { report: VenueReport }) {
   if (report.hidden.length === 0) return null
-  const list = (kind: 'pair' | 'size') =>
-    report.hidden
-      .filter((h) => h.kind === kind)
-      .map((h) => `${h.label} (${count(h.fills)} ${h.fills === 1 ? 'fill' : 'fills'})`)
-      .join(', ')
-  const pairs = list('pair')
-  const sizes = list('size')
+  const pairs = report.hidden.map((h) => `${h.pair} (${count(h.fills)} ${h.fills === 1 ? 'fill' : 'fills'})`).join(', ')
   return (
     <section className="block">
       <h3>Not enough makers to show</h3>
       <p className="note">
-        A pair or fill size is shown only when at least {MIN_MAKERS} makers traded it and no maker is more than{' '}
-        {MAX_SHARE_PCT}% of its notional. These are counted but not scored, and their fills are left out of every total
-        above.
+        A pair is listed only when at least {MIN_PAIR_MAKERS} makers traded it in this window. These were traded by one
+        maker each, so they are counted here but not scored on their own. Their fills are still included in the
+        headline curve and the fill size figures, which pool all makers.
       </p>
-      {pairs && <p className="note">Pairs: {pairs}.</p>}
-      {sizes && <p className="note">Fill sizes: {sizes}.</p>}
+      <p className="note">Pairs: {pairs}.</p>
     </section>
   )
 }
@@ -354,8 +361,8 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
       </p>
       <p>
         Fills are decoded from Flint's on chain match events, so amounts are what the makers actually received and gave
-        up. USDC pairs only. Pairs and fill sizes with fewer than {MIN_MAKERS} makers, or where one maker is more than{' '}
-        {MAX_SHARE_PCT}% of the notional, are not scored.
+        up. USDC pairs only. A pair is listed on its own only when at least {MIN_PAIR_MAKERS} makers traded it in the
+        window.
       </p>
       <p>Public Solana data, not affiliated with Flint.</p>
     </footer>

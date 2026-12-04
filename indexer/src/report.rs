@@ -1,15 +1,16 @@
 //! Venue wide reports shared by the CLI, the API and the static export.
 //!
 //! Every figure pools all makers. Fills carry no maker identity once they
-//! leave this module, and pairs and size buckets without enough makers are held
-//! back by [`crate::guard`] and reported as fill counts only.
+//! leave this module. The headline and the size buckets cover every priced
+//! fill; a pair gets its own row only when enough makers traded it (see
+//! [`crate::guard`]), and otherwise is reported as a fill count.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::guard::{hide_thin_groups, GuardFill};
+use crate::guard::{thin_pairs, GuardFill};
 use crate::markouts::{aggregate, combine, markout_bps, size_bucket, Fill, HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, SIZE_BUCKETS};
 use crate::prices::{PriceSource, Reference, Series};
 use crate::store::{FillRow, Store};
@@ -50,12 +51,10 @@ pub struct UnpricedPair {
     pub fills: usize,
 }
 
-/// A pair or size bucket held back by the anonymity guard: fill count only.
+/// A priced pair with too few makers to show on its own: fill count only.
 #[derive(Debug, Clone, Serialize)]
-pub struct HiddenGroup {
-    /// `"pair"` or `"size"`.
-    pub kind: &'static str,
-    pub label: String,
+pub struct HiddenPair {
+    pub pair: String,
     pub fills: usize,
 }
 
@@ -63,21 +62,24 @@ pub struct HiddenGroup {
 pub struct VenueReport {
     pub horizons: Vec<i64>,
     pub max_age_s: i64,
-    /// Every decoded fill in the window, shown or not.
+    /// Every decoded fill in the window.
     pub fills: usize,
     /// Distinct makers active in the window. A count only.
     pub makers: usize,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
-    /// Fills behind the figures below (priced, and not held back).
-    pub shown_fills: usize,
+    /// Fills on priced pairs: what the headline and the size buckets cover.
+    pub priced_fills: usize,
+    /// Their notional in USDC.
     pub notional: f64,
+    /// Priced pairs with enough makers to show on their own.
     pub pairs: Vec<PairReport>,
     pub unpriced: Vec<UnpricedPair>,
-    pub hidden: Vec<HiddenGroup>,
-    /// Notional weighted across the shown pairs.
+    /// Priced pairs held back for having a single maker. Their fills still count in `overall` and `by_size`.
+    pub hidden: Vec<HiddenPair>,
+    /// Notional weighted across every priced fill, all makers combined.
     pub overall: Vec<HorizonStat>,
-    /// The same markouts split by fill size, across the shown pairs.
+    /// The same markouts split by fill size, across every priced fill.
     pub by_size: Vec<SizeReport>,
 }
 
@@ -96,8 +98,8 @@ pub struct FillView {
 }
 
 /// The newest fills for the "Latest fills" table. Only fills on priced pairs
-/// and sizes that pass the guard are kept; `left_out` says how many in the
-/// window were skipped.
+/// with enough makers are kept; `left_out` says how many in the window were
+/// skipped.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentFills {
     pub horizons: Vec<i64>,
@@ -141,15 +143,35 @@ fn group_by_pair(rows: Vec<FillRow>) -> BTreeMap<String, Vec<FillRow>> {
     by_pair
 }
 
-/// A window's fills split into what may be shown and what may not.
+/// A window's fills split by whether they have a price and whether their pair may be shown.
 struct Partition {
     /// Every fill in the window.
     total: usize,
     makers: usize,
-    /// Priced fills outside any hidden group, oldest first.
-    shown: Vec<FillRow>,
+    /// Fills on priced pairs, oldest first. These feed the headline and the size buckets.
+    priced: Vec<FillRow>,
     unpriced: Vec<UnpricedPair>,
-    hidden: Vec<HiddenGroup>,
+    /// Priced pairs with too few makers to show on their own.
+    thin: BTreeSet<String>,
+}
+
+impl Partition {
+    /// Priced fills on pairs that may be shown, oldest first.
+    fn shown(&self) -> impl Iterator<Item = &FillRow> {
+        self.priced.iter().filter(|f| !self.thin.contains(&f.pair))
+    }
+
+    /// Thin pairs with their fill counts, most fills first.
+    fn hidden(&self) -> Vec<HiddenPair> {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for f in self.priced.iter().filter(|f| self.thin.contains(&f.pair)) {
+            *counts.entry(&f.pair).or_default() += 1;
+        }
+        let mut hidden: Vec<HiddenPair> =
+            counts.into_iter().map(|(pair, fills)| HiddenPair { pair: pair.to_string(), fills }).collect();
+        hidden.sort_by(|a, b| b.fills.cmp(&a.fills).then_with(|| a.pair.cmp(&b.pair)));
+        hidden
+    }
 }
 
 fn partition(rows: Vec<FillRow>) -> Partition {
@@ -158,38 +180,14 @@ fn partition(rows: Vec<FillRow>) -> Partition {
     let (priced, unpriced_rows): (Vec<FillRow>, Vec<FillRow>) =
         rows.into_iter().partition(|f| PriceSource::for_pair(&f.pair).is_some());
 
-    let guard: Vec<GuardFill> = priced
-        .iter()
-        .map(|f| GuardFill { maker_id: f.maker_id, pair: &f.pair, bucket: size_bucket(f.notional()), notional: f.notional() })
-        .collect();
-    let hide = hide_thin_groups(&guard);
-
-    // Fill counts for the hidden groups. A fill in a hidden pair counts there only.
-    let mut pair_fills: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut bucket_fills: BTreeMap<usize, usize> = BTreeMap::new();
-    for f in &priced {
-        let bucket = size_bucket(f.notional());
-        if hide.pairs.contains(&f.pair) {
-            *pair_fills.entry(&f.pair).or_default() += 1;
-        } else if hide.buckets.contains(&bucket) {
-            *bucket_fills.entry(bucket).or_default() += 1;
-        }
-    }
-    let mut hidden: Vec<HiddenGroup> =
-        pair_fills.into_iter().map(|(pair, fills)| HiddenGroup { kind: "pair", label: pair.to_string(), fills }).collect();
-    hidden.sort_by(|a, b| b.fills.cmp(&a.fills).then_with(|| a.label.cmp(&b.label)));
-    hidden.extend(bucket_fills.into_iter().map(|(b, fills)| HiddenGroup {
-        kind: "size",
-        label: SIZE_BUCKETS[b].2.to_string(),
-        fills,
-    }));
+    let guard: Vec<GuardFill> = priced.iter().map(|f| GuardFill { maker_id: f.maker_id, pair: &f.pair }).collect();
+    let thin = thin_pairs(&guard);
 
     let mut unpriced: Vec<UnpricedPair> =
         group_by_pair(unpriced_rows).into_iter().map(|(pair, rows)| UnpricedPair { pair, fills: rows.len() }).collect();
     unpriced.sort_by(|a, b| b.fills.cmp(&a.fills).then_with(|| a.pair.cmp(&b.pair)));
 
-    let shown = priced.into_iter().filter(|f| !hide.covers(&f.pair, size_bucket(f.notional()))).collect();
-    Partition { total, makers, shown, unpriced, hidden }
+    Partition { total, makers, priced, unpriced, thin }
 }
 
 struct Summary {
@@ -198,7 +196,7 @@ struct Summary {
     by_size: Vec<SizeReport>,
 }
 
-/// Markouts for fills that may be shown: per pair, overall and by size.
+/// Markouts for the given priced fills: per pair, overall and by size.
 async fn summarize(store: &Store, rows: Vec<FillRow>, horizons: &[i64], max_age_s: i64) -> Result<Summary> {
     let max_h = horizons.iter().copied().max().unwrap_or(0);
     let mut pairs = Vec::new();
@@ -261,10 +259,13 @@ pub async fn venue_report(
     let first_ts = rows.first().map(|f| f.block_time);
     let last_ts = rows.last().map(|f| f.block_time);
     let p = partition(rows);
-    let shown_fills = p.shown.len();
+    let hidden = p.hidden();
+    let priced_fills = p.priced.len();
     // A fold, not `sum()`: summing no fills would give -0.0, which prints as "-0.0" in JSON.
-    let notional = p.shown.iter().fold(0.0, |a, f| a + f.notional());
-    let s = summarize(store, p.shown, horizons, max_age_s).await?;
+    let notional = p.priced.iter().fold(0.0, |a, f| a + f.notional());
+    // Score every priced fill: the headline and size buckets pool them all. Only the pair rows skip thin pairs.
+    let s = summarize(store, p.priced, horizons, max_age_s).await?;
+    let pairs = s.pairs.into_iter().filter(|r| !p.thin.contains(&r.pair)).collect();
     Ok(VenueReport {
         horizons: horizons.to_vec(),
         max_age_s,
@@ -272,11 +273,11 @@ pub async fn venue_report(
         makers: p.makers,
         first_ts,
         last_ts,
-        shown_fills,
+        priced_fills,
         notional,
-        pairs: s.pairs,
+        pairs,
         unpriced: p.unpriced,
-        hidden: p.hidden,
+        hidden,
         overall: s.overall,
         by_size: s.by_size,
     })
@@ -293,8 +294,8 @@ pub async fn recent_fills(
 ) -> Result<RecentFills> {
     let rows = store.fills_for(None, pair, since).await?;
     let p = partition(rows);
-    let left_out = p.total - p.shown.len();
-    let mut rows = p.shown;
+    let mut rows: Vec<FillRow> = p.shown().cloned().collect();
+    let left_out = p.total - rows.len();
     rows.reverse();
     rows.truncate(limit);
     let max_h = horizons.iter().copied().max().unwrap_or(0);
@@ -374,39 +375,42 @@ mod tests {
     }
 
     #[test]
-    fn partition_holds_back_pairs_without_enough_makers_and_reports_counts_only() {
-        let mut rows = Vec::new();
-        // WSOL: three makers, balanced.
-        for maker in [1, 2, 3] {
-            rows.push(row(maker, "WSOL/USDC", 50));
-        }
-        // ORCA: two makers.
-        rows.push(row(1, "ORCA/USDC", 50));
-        rows.push(row(2, "ORCA/USDC", 50));
-        rows.push(row(2, "ORCA/USDC", 50));
-        // A pair with no reference price.
-        rows.push(row(1, "SKR/USDC", 50));
+    fn single_maker_pairs_are_held_back_but_stay_in_the_priced_fills() {
+        let rows = vec![
+            // WSOL: two makers, lopsided. There is no share cap, so it is shown.
+            row(1, "WSOL/USDC", 50),
+            row(1, "WSOL/USDC", 50),
+            row(1, "WSOL/USDC", 50),
+            row(2, "WSOL/USDC", 50),
+            // ORCA: one maker.
+            row(1, "ORCA/USDC", 50),
+            row(1, "ORCA/USDC", 50),
+            // A pair with no reference price.
+            row(1, "SKR/USDC", 50),
+        ];
 
         let p = partition(rows);
         assert_eq!(p.total, 7);
-        assert_eq!(p.makers, 3);
-        assert_eq!(p.shown.len(), 3);
-        assert!(p.shown.iter().all(|f| f.pair == "WSOL/USDC"));
-        assert_eq!(p.hidden.len(), 1);
-        assert_eq!((p.hidden[0].kind, p.hidden[0].label.as_str(), p.hidden[0].fills), ("pair", "ORCA/USDC", 3));
+        assert_eq!(p.makers, 2);
+        // Headline and size figures cover every priced fill, thin pairs included.
+        assert_eq!(p.priced.len(), 6);
+        // Latest fills and pair rows cover shown pairs only.
+        assert_eq!(p.shown().count(), 4);
+        assert!(p.shown().all(|f| f.pair == "WSOL/USDC"));
+        let hidden = p.hidden();
+        assert_eq!((hidden[0].pair.as_str(), hidden[0].fills), ("ORCA/USDC", 2));
         assert_eq!((p.unpriced[0].pair.as_str(), p.unpriced[0].fills), ("SKR/USDC", 1));
     }
 
     #[test]
-    fn hidden_figures_carry_no_markouts_or_notional() {
+    fn hidden_pairs_carry_a_fill_count_and_nothing_else() {
         let mut rows = Vec::new();
-        for maker in [1, 2, 3] {
+        for maker in [1, 2] {
             rows.push(row(maker, "WSOL/USDC", 50));
         }
         rows.push(row(1, "ORCA/USDC", 5_000));
-        let hidden = partition(rows).hidden;
-        let json = serde_json::to_string(&hidden).unwrap();
-        assert_eq!(json, r#"[{"kind":"pair","label":"ORCA/USDC","fills":1}]"#);
+        let json = serde_json::to_string(&partition(rows).hidden()).unwrap();
+        assert_eq!(json, r#"[{"pair":"ORCA/USDC","fills":1}]"#);
     }
 }
 

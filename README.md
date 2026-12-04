@@ -22,7 +22,7 @@ Built as a portfolio piece for the Flint Labs full stack engineer role. **Not af
 
 No page, file or API response carries a maker ID, a maker wallet or per maker PnL. Old `?maker=N` links load the overview.
 
-A pair or fill size is also held back when it is too easy to tell who is behind it: fewer than 3 distinct makers, or one maker above 70% of its notional (`indexer/src/guard.rs`, with tests). It is listed under "Not enough makers to show" with a fill count and no markouts. Its fills are also left out of the totals, the other table and the latest fills, so it can't be recovered by subtraction; removing them can push another group under the limits, so the check repeats until it settles. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
+A pair is listed only when at least 2 distinct makers traded it in the visible window (`indexer/src/guard.rs`, with tests). A pair with one maker is listed under "Not enough makers to show" with a fill count and no markouts, and is left out of the pair table and the latest fills. The headline, the curve and the fill size table always pool every priced fill from all makers, including those on held back pairs, so subtracting the listed pairs from the totals would recover a held back pair. With no maker labels, addresses, inventory or PnL, and data delayed 7 days, that is a pair level aggregate rather than one maker's book. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
 
 ## Run locally (live mode)
 
@@ -117,7 +117,7 @@ Costs stay at zero: Actions minutes are free for public repos (2,000 a month for
 
 ```powershell
 cd indexer
-cargo test                                  # 46 tests: decoder, prices, markouts, anonymity guard, queue order, idempotent storage
+cargo test                                  # 44 tests: decoder, prices, markouts, anonymity guard, queue order, idempotent storage
 cargo run -- backfill --pair ORCA/USDC      # list and decode fills into indexer/data/flint.db
 cargo run -- prices --pair ORCA/USDC        # fetch Binance prices around those fills
 cargo run -- markouts                       # print venue wide markouts in the terminal
@@ -141,7 +141,7 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 * Pricing is Binance only, so stablecoin pairs (USDT, PYUSD, USD1, USDG, USDE, EURC), QQQX and tokens without a Binance market (SKR, ME, GRASS, POPCAT) are unpriced. Fills on those pairs are counted but not scored.
 * USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
 * The hosted snapshot is a partial sample until the decode queue clears (each daily run decodes up to 6,000 transactions, oldest first); the page says what share of the visible window is decoded.
-* Pairs and fill sizes with fewer than 3 makers, or one maker above 70% of the notional, are not scored. With few active makers, much of the page can sit under "Not enough makers to show".
+* Pairs traded by a single maker in the window are not scored on their own; they sit under "Not enough makers to show" but still count in the pooled headline and size figures.
 * Figures are price only: no rebates or fees outside Flint's match events, no transaction costs, no hedges on other venues. There is no PnL view; PnL pooled across makers isn't meaningful.
 
 Not affiliated with, endorsed by, or connected to Flint Labs.

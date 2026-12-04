@@ -14,8 +14,8 @@
 //!
 //! Privacy: the snapshot is built from a trimmed copy of the database holding
 //! only fills older than [`SNAPSHOT_DELAY_DAYS`], with no maker wallet
-//! addresses. Every figure pools all makers, pairs and sizes with too few
-//! makers are held back (see [`crate::guard`]), and no file carries a maker
+//! addresses. Every figure pools all makers, pairs with a single maker are held
+//! back from the pair table (see [`crate::guard`]), and no file carries a maker
 //! index. As a last check, the written files are scanned for every maker
 //! address the database knows, and the export fails if one turns up.
 
