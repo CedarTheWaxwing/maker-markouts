@@ -61,14 +61,23 @@ impl Store {
     pub async fn open(url: &str) -> Result<Self> {
         let opts = SqliteConnectOptions::from_str(url)?
             .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(30));
         let pool = SqlitePoolOptions::new().max_connections(4).connect_with(opts).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self { pool })
     }
 
+    /// Start a write transaction that takes the write lock up front. A plain
+    /// (deferred) transaction that reads before it writes can't wait for the
+    /// lock: if another connection committed in between, SQLite returns
+    /// "database is locked" at once instead of using the busy timeout.
+    async fn write_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
     pub async fn upsert_pairs(&self, pairs: &[ListedPair]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for lp in pairs {
             for spot in [&lp.base, &lp.quote].into_iter().flatten() {
                 let Some(id) = spot.id.as_ref().map(|i| i.id as i64) else { continue };
@@ -112,7 +121,7 @@ impl Store {
         if fills.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         let mut added = 0;
         let mut row_index: std::collections::HashMap<&str, i64> = Default::default();
         for f in fills {
@@ -171,7 +180,7 @@ impl Store {
 
     /// Save a decoded transaction and mark it done in one database transaction.
     pub async fn save_decoded(&self, d: &DecodedTx, raw_json: Option<&str>) -> Result<usize> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         let mut inserted = 0;
         for f in &d.fills {
             // Base and quote come from Flint's pair list, not from which side is USDC:
@@ -334,7 +343,7 @@ impl Store {
 
     /// Save one fetched window's per second prices and record the window, atomically.
     pub async fn save_prices(&self, symbol: &str, window: (i64, i64), points: &[(i64, f64)], trades: usize) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for (ts, px) in points {
             sqlx::query("INSERT OR REPLACE INTO prices (symbol, ts, price) VALUES (?, ?, ?)")
                 .bind(symbol)
@@ -411,7 +420,7 @@ impl Store {
     }
 
     pub async fn upsert_makers(&self, makers: &[crate::makers::MakerAccount], now: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for m in makers {
             sqlx::query(
                 "INSERT INTO makers (maker_id, account, admin, withdraw_authority, quoting_authorities, updated_at)
