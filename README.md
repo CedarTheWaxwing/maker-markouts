@@ -8,7 +8,7 @@ Where the price went after Flint Spot market maker fills, pooled across every ma
 
 **Headline:** the page writes it from the current data, for example "Across all makers on Flint, fills keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 30s." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
 
-**Data:** the hosted page is a static snapshot refreshed daily at 06:00 UTC. It shows the last 30 days by default; an "All history" toggle appears once more than 30 days have been collected. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
+**Data:** the hosted page is a static snapshot refreshed every 30 minutes. Venue wide figures run about an hour behind; fills on pairs traded by fewer than 3 makers run 24 hours behind, in every figure. It shows the last 30 days by default; an "All history" toggle appears once more than 30 days have been collected. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
 
 Built as a portfolio piece for the Flint Labs full stack engineer role. **Not affiliated with Flint Labs.**
 
@@ -22,7 +22,9 @@ Built as a portfolio piece for the Flint Labs full stack engineer role. **Not af
 
 No page, file or API response carries a maker ID, a maker wallet or per maker PnL. Old `?maker=N` links load the overview.
 
-A pair is listed only when at least 2 distinct makers traded it in the visible window (`indexer/src/guard.rs`, with tests). A pair with one maker is listed under "Not enough makers to show" with a fill count and no markouts, and is left out of the pair table and the latest fills. The headline, the curve and the fill size table always pool every priced fill from all makers, including those on held back pairs, so subtracting the listed pairs from the totals would recover a held back pair. With no maker labels, addresses, inventory or PnL, and data delayed 7 days, that is a pair level aggregate rather than one maker's book. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
+A pair is listed only when at least 2 distinct makers traded it in the visible window (`indexer/src/guard.rs`, with tests). A pair with one maker is listed under "Not enough makers to show" with a fill count and no markouts, and is left out of the pair table and the latest fills. The headline, the curve and the fill size table always pool every priced fill from all makers, including those on held back pairs.
+
+Delays (`VENUE_DELAY_MINUTES` = 60 and `PAIR_DELAY_HOURS` = 24 in `indexer/src/export.rs`): a pair traded by 3 or more makers in the window is published an hour behind. A pair traded by fewer than 3 is published 24 hours behind, and that holds for its fills everywhere: its own row, the pooled headline, curve and size table, the latest fills and the fill counts. With 2 makers, one maker could otherwise subtract its own fills (or subtract the other pairs from the pooled totals) and read the other maker's recent numbers. Each section says what time its data runs through. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
 
 ## Run locally (live mode)
 
@@ -71,7 +73,7 @@ Flint public API             Solana RPC              Binance public data
 3. **Price.** Binance trades are bucketed per second; USDT markets are converted to USDC at the same second (USDT traded about 12 bps above USDC).
 4. **Serve.** The API computes venue wide markouts on request; the page draws them.
 
-The decode queue runs oldest first, so the swaps inside the visible window (older than the snapshot delay) are decoded before anything newer, and coverage for the window fills in from its start. Runs keep to the same limits as before (`--rps 3`, `--max-decode 6000` in the workflow).
+Each run decodes every swap listed since the last run first (a decode cursor in the database marks where the last run stopped), then spends what is left of `MAX_DECODES_PER_RUN` (600, in `indexer/src/export.rs`) on the backlog inside the visible window, oldest first. RPC calls are paced (`--rps 3`) and retried with backoff; a run stops decoding after 20 RPC failures in a row. Swaps the RPC no longer has are counted apart as unavailable.
 
 Makers are numeric IDs on chain, not wallets. The indexer stores each maker's id, account and keys for internal use, but the page and the exported files never include them.
 
@@ -96,28 +98,28 @@ cd ../web
 $env:VITE_DATA_MODE = "static"; npm run build    # dist/ is the whole site
 ```
 
-Output: `meta.json`, then per window (`30d`, `all`): `overview.json` (venue wide markouts, size buckets, by pair, held back groups, latest fills) and `coverage.json`. The snapshot is built from a trimmed copy of the database: only fills older than `SNAPSHOT_DELAY_DAYS` (7, in `indexer/src/export.rs`), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
+Output: `meta.json`, then per window (`30d`, `all`): `overview.json` (venue wide markouts, size buckets, by pair, held back groups, latest fills) and `coverage.json`. The snapshot is built from a trimmed copy of the database: only fills older than `VENUE_DELAY_MINUTES` (60), with fills on pairs traded by fewer than 3 makers held to `PAIR_DELAY_HOURS` (24), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
 
-### Daily refresh on GitHub Actions and Cloudflare Pages (free)
+### Refresh every 30 minutes on GitHub Actions and Cloudflare Pages (free)
 
-`.github/workflows/snapshot.yml` runs daily at 06:00 UTC (and on demand). It restores the database from the Actions cache, runs the export, saves the database under a new cache key, builds the page in static mode and deploys `web/dist` to Cloudflare Pages. If anything fails, nothing is deployed and the previous snapshot stays live. If the cache is gone (first run, or unused for 7 days), it starts from the committed `data/flint.db` and catches up; tick **fresh** when running it manually to test that path.
+`.github/workflows/snapshot.yml` runs every 30 minutes (cron `7,37 * * * *`, and on demand). Runs are incremental and queue behind each other, never side by side; a retried run adds no duplicate fills. It restores the database from the Actions cache, runs the export, saves the database under a new cache key, builds the page in static mode and deploys `web/dist` to Cloudflare Pages. If anything fails, nothing is deployed and the previous snapshot stays live. If the cache is gone (first run, or unused for 7 days), it starts from the committed `data/flint.db` and catches up; tick **fresh** when running it manually to test that path.
 
 A push to `main` that changes `web/` runs the same workflow in UI only mode: it exports from the cached database with `--no-index` (nothing new is fetched), builds and deploys the page, and saves nothing back, so a page change is live in a few minutes. If no cached database exists it stops rather than deploy the older committed data.
 
 One time setup:
 
-1. **Solana RPC.** Create a free key at [Helius](https://www.helius.dev). The public RPC is too slow for daily catch up.
+1. **Solana RPC.** Create a free key at [Helius](https://www.helius.dev). The public RPC is too slow for 30 minute runs.
 2. **Cloudflare.** In the dashboard: Workers & Pages, Create, Pages, Upload assets, and name the project `maker-markouts` (upload any placeholder file once; the workflow replaces it). Then My Profile, API Tokens, Create Token, with the **Cloudflare Pages: Edit** permission. Note your Account ID from the Workers & Pages overview.
 3. **GitHub.** In the repo: Settings, Secrets and variables, Actions, and add three repository secrets: `SOLANA_RPC_URL` (the Helius URL with its key), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. If the Pages project has another name, add a repository variable `CF_PAGES_PROJECT`.
-4. **First run.** Actions, Daily snapshot, Run workflow. The first catch up decodes at most 20,000 transactions per run, so a full 30 days across every pair can take a few daily runs.
+4. **First run.** Actions, Snapshot, Run workflow. Each run decodes at most 600 transactions, new swaps first, so a full 30 day backlog fills in over many runs.
 
-Costs stay at zero: Actions minutes are free for public repos (2,000 a month for private; a run takes roughly 5 to 15 minutes), Cloudflare Pages' free plan has unlimited bandwidth and 500 deploys a month, and the Helius free tier covers the daily volume. Secrets are only read from GitHub secrets; the indexer never prints the RPC URL.
+Costs: standard Actions runners are free for public repos (a private repo's free allowance would not cover 48 runs a day). The Helius free plan has 1M credits a month; 48 runs a day at the 600 cap is at most 864,000 `getTransaction` calls. Cloudflare Pages' free plan lists 500 builds a month; 48 deploys a day is about 1,440 a month, so check that direct uploads don't count against it. GitHub may delay scheduled runs under load, and disables schedules in a public repo after 60 days with no repo activity. Secrets are only read from GitHub secrets; the indexer never prints the RPC URL.
 
 ## Working on it
 
 ```powershell
 cd indexer
-cargo test                                  # 44 tests: decoder, prices, markouts, anonymity guard, queue order, idempotent storage
+cargo test                                  # 55 tests: decoder, prices, markouts, anonymity guard, delays, decode order and cap, idempotent storage
 cargo run -- backfill --pair ORCA/USDC      # list and decode fills into indexer/data/flint.db
 cargo run -- prices --pair ORCA/USDC        # fetch Binance prices around those fills
 cargo run -- markouts                       # print venue wide markouts in the terminal
@@ -140,7 +142,7 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 * ORCA trades thinly on Binance, so short horizons skip some fills.
 * Pricing is Binance only, so stablecoin pairs (USDT, PYUSD, USD1, USDG, USDE, EURC), QQQX and tokens without a Binance market (SKR, ME, GRASS, POPCAT) are unpriced. Fills on those pairs are counted but not scored.
 * USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
-* The hosted snapshot is a partial sample until the decode queue clears (each daily run decodes up to 6,000 transactions, oldest first); the page says what share of the visible window is decoded.
+* The hosted snapshot is a partial sample until the decode queue clears (each run decodes up to 600 transactions: new swaps first, then the backlog oldest first); the page says what share of the visible window is decoded.
 * Pairs traded by a single maker in the window are not scored on their own; they sit under "Not enough makers to show" but still count in the pooled headline and size figures.
 * Figures are price only: no rebates or fees outside Flint's match events, no transaction costs, no hedges on other venues. There is no PnL view; PnL pooled across makers isn't meaningful.
 

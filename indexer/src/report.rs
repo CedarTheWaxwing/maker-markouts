@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::guard::{thin_pairs, GuardFill};
+use crate::guard::{slow_pairs, thin_pairs, GuardFill};
 use crate::markouts::{aggregate, combine, markout_bps, size_bucket, Fill, HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, SIZE_BUCKETS};
 use crate::prices::{PriceSource, Reference, Series};
 use crate::store::{FillRow, Store};
@@ -21,6 +21,29 @@ pub const PRICE_LOOKBACK_S: i64 = 120;
 /// Rows in the "Latest fills" table.
 pub const RECENT_FILLS: usize = 50;
 
+/// Publication delays, as cutoffs in unix seconds (exclusive). `None` in the
+/// local API, which shows everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delays {
+    /// Fills at or after this are left out everywhere.
+    pub venue_cutoff: i64,
+    /// Fills at or after this are left out everywhere when their pair has
+    /// fewer than [`crate::guard::MIN_MAKERS_FOR_VENUE_DELAY`] makers in the
+    /// window (judged on fills before `venue_cutoff`).
+    pub pair_cutoff: i64,
+}
+
+/// Apply the delays to a window's fills. Returns the fills that may be
+/// published and the pairs that were put on the pair delay.
+pub fn apply_delays(rows: Vec<FillRow>, delays: Option<Delays>) -> (Vec<FillRow>, BTreeSet<String>) {
+    let Some(d) = delays else { return (rows, BTreeSet::new()) };
+    let rows: Vec<FillRow> = rows.into_iter().filter(|f| f.block_time < d.venue_cutoff).collect();
+    let guard: Vec<GuardFill> = rows.iter().map(|f| GuardFill { maker_id: f.maker_id, pair: &f.pair }).collect();
+    let slow = slow_pairs(&guard);
+    let rows = rows.into_iter().filter(|f| f.block_time < d.pair_cutoff || !slow.contains(&f.pair)).collect();
+    (rows, slow)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PairReport {
     pub pair: String,
@@ -30,6 +53,11 @@ pub struct PairReport {
     pub fills: usize,
     pub notional: f64,
     pub stats: Vec<HorizonStat>,
+    /// Unix seconds the row's data runs up to (exclusive): the venue cutoff,
+    /// or the pair cutoff for a pair with fewer than 3 makers. `None` without delays.
+    pub through: Option<i64>,
+    /// True when the row is on the pair delay.
+    pub pair_delay: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +109,10 @@ pub struct VenueReport {
     pub overall: Vec<HorizonStat>,
     /// The same markouts split by fill size, across every priced fill.
     pub by_size: Vec<SizeReport>,
+    /// Unix seconds the venue wide figures run up to (exclusive). `None` without delays.
+    pub venue_through: Option<i64>,
+    /// Unix seconds fills on pairs with fewer than 3 makers run up to (exclusive). `None` without delays.
+    pub pair_through: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +138,9 @@ pub struct RecentFills {
     pub max_age_s: i64,
     pub fills: Vec<FillView>,
     pub left_out: usize,
+    /// Same as [`VenueReport::venue_through`] and [`VenueReport::pair_through`].
+    pub venue_through: Option<i64>,
+    pub pair_through: Option<i64>,
 }
 
 /// What `GET /api/overview` and the static `overview.json` hold.
@@ -197,7 +232,14 @@ struct Summary {
 }
 
 /// Markouts for the given priced fills: per pair, overall and by size.
-async fn summarize(store: &Store, rows: Vec<FillRow>, horizons: &[i64], max_age_s: i64) -> Result<Summary> {
+async fn summarize(
+    store: &Store,
+    rows: Vec<FillRow>,
+    horizons: &[i64],
+    max_age_s: i64,
+    delays: Option<Delays>,
+    slow: &BTreeSet<String>,
+) -> Result<Summary> {
     let max_h = horizons.iter().copied().max().unwrap_or(0);
     let mut pairs = Vec::new();
     let mut pair_stats: Vec<Vec<HorizonStat>> = Vec::new();
@@ -221,7 +263,10 @@ async fn summarize(store: &Store, rows: Vec<FillRow>, horizons: &[i64], max_age_
         }
         let stats = aggregate(&fills, horizons, max_age_s, |t| reference.at(t));
         pair_stats.push(stats.clone());
+        let pair_delay = delays.is_some() && slow.contains(&label);
         pairs.push(PairReport {
+            through: delays.map(|d| if pair_delay { d.pair_cutoff } else { d.venue_cutoff }),
+            pair_delay,
             makers: rows.iter().map(|f| f.maker_id).collect::<BTreeSet<_>>().len(),
             fills: rows.len(),
             notional: rows.iter().map(FillRow::notional).sum(),
@@ -254,8 +299,9 @@ pub async fn venue_report(
     horizons: &[i64],
     max_age_s: i64,
     since: Option<i64>,
+    delays: Option<Delays>,
 ) -> Result<VenueReport> {
-    let rows = store.fills_for(None, pair, since).await?;
+    let (rows, slow) = apply_delays(store.fills_for(None, pair, since).await?, delays);
     let first_ts = rows.first().map(|f| f.block_time);
     let last_ts = rows.last().map(|f| f.block_time);
     let p = partition(rows);
@@ -264,7 +310,7 @@ pub async fn venue_report(
     // A fold, not `sum()`: summing no fills would give -0.0, which prints as "-0.0" in JSON.
     let notional = p.priced.iter().fold(0.0, |a, f| a + f.notional());
     // Score every priced fill: the headline and size buckets pool them all. Only the pair rows skip thin pairs.
-    let s = summarize(store, p.priced, horizons, max_age_s).await?;
+    let s = summarize(store, p.priced, horizons, max_age_s, delays, &slow).await?;
     let pairs = s.pairs.into_iter().filter(|r| !p.thin.contains(&r.pair)).collect();
     Ok(VenueReport {
         horizons: horizons.to_vec(),
@@ -280,6 +326,8 @@ pub async fn venue_report(
         hidden,
         overall: s.overall,
         by_size: s.by_size,
+        venue_through: delays.map(|d| d.venue_cutoff),
+        pair_through: delays.map(|d| d.pair_cutoff),
     })
 }
 
@@ -291,8 +339,9 @@ pub async fn recent_fills(
     max_age_s: i64,
     limit: usize,
     since: Option<i64>,
+    delays: Option<Delays>,
 ) -> Result<RecentFills> {
-    let rows = store.fills_for(None, pair, since).await?;
+    let (rows, _) = apply_delays(store.fills_for(None, pair, since).await?, delays);
     let p = partition(rows);
     let mut rows: Vec<FillRow> = p.shown().cloned().collect();
     let left_out = p.total - rows.len();
@@ -328,26 +377,43 @@ pub async fn recent_fills(
         }
     }
     out.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.signature.cmp(&b.signature)).then(a.event_index.cmp(&b.event_index)));
-    Ok(RecentFills { horizons: horizons.to_vec(), max_age_s, fills: out, left_out })
+    Ok(RecentFills {
+        horizons: horizons.to_vec(),
+        max_age_s,
+        fills: out,
+        left_out,
+        venue_through: delays.map(|d| d.venue_cutoff),
+        pair_through: delays.map(|d| d.pair_cutoff),
+    })
 }
 
 /// The page's data for fills at or after `since`: venue wide markouts and the latest fills.
-pub async fn overview(store: &Store, since: Option<i64>) -> Result<Overview> {
+pub async fn overview(store: &Store, since: Option<i64>, delays: Option<Delays>) -> Result<Overview> {
     Ok(Overview {
-        markouts: venue_report(store, None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, since).await?,
-        fills: recent_fills(store, None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, RECENT_FILLS, since).await?,
+        markouts: venue_report(store, None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, since, delays).await?,
+        fills: recent_fills(store, None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, RECENT_FILLS, since, delays).await?,
     })
 }
 
 /// Coverage for `/api/coverage` and the static `coverage.json`. Fill counts
 /// only: pair volume stays out because it can belong to one maker.
-pub async fn coverage_json(store: &Store, since: Option<i64>) -> Result<serde_json::Value> {
-    let c = store.coverage(since).await?;
-    let pairs: Vec<serde_json::Value> = store
-        .fills_by_pair(since)
-        .await?
+///
+/// With delays, fill counts follow the same delays as the overview, so a
+/// count can't be subtracted to see a slow pair's recent fills. The queue
+/// counts (listed, decoded, pending) cover swaps up to the venue cutoff.
+pub async fn coverage_json(store: &Store, since: Option<i64>, delays: Option<Delays>) -> Result<serde_json::Value> {
+    let mut c = store.coverage(since).await?;
+    let (rows, _) = apply_delays(store.fills_for(None, None, since).await?, delays);
+    c.fills = rows.len() as i64;
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for f in rows {
+        *counts.entry(f.pair).or_default() += 1;
+    }
+    let mut counts: Vec<(String, i64)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let pairs: Vec<serde_json::Value> = counts
         .into_iter()
-        .map(|(pair, fills, _)| {
+        .map(|(pair, fills)| {
             let source = PriceSource::for_pair(&pair).map(|p| p.label());
             serde_json::json!({ "pair": pair, "fills": fills, "source": source })
         })

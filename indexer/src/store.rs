@@ -44,6 +44,25 @@ impl FillRow {
     }
 }
 
+/// A place in the decode queue's order: by listed time, then signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuePos {
+    pub ts_us: i64,
+    pub signature: String,
+}
+
+/// What one run decodes, in order: every new swap since the last run first,
+/// then the backlog, both oldest first, together at most the run's cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecodePlan {
+    /// Pending swaps after the decode cursor.
+    pub fresh: Vec<String>,
+    /// Pending swaps at or before the cursor, inside the visible window.
+    pub backlog: Vec<String>,
+    /// Where the cursor moves once every fresh swap has been tried.
+    pub cursor_after_fresh: Option<QueuePos>,
+}
+
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Coverage {
     pub listed: i64,
@@ -201,13 +220,8 @@ impl Store {
         Ok(added)
     }
 
-    /// The next signatures to decode, oldest first.
-    ///
-    /// The published site only shows swaps older than the snapshot delay, so
-    /// those must be decoded before anything newer. Every swap inside that
-    /// visible window is older than every swap outside it, so one ascending sort
-    /// by time does it: the visible window fills in from its oldest end, then
-    /// the newer swaps follow in the order they will become visible.
+    /// The next signatures to decode, oldest first, ignoring the decode cursor.
+    /// Used by the plain `decode` command; scheduled runs use [`Store::decode_plan`].
     pub async fn pending(&self, limit: i64, max_attempts: i64) -> Result<Vec<String>> {
         let rows = sqlx::query(
             "SELECT signature FROM fill_queue WHERE status = 'pending' AND attempts < ?
@@ -218,6 +232,88 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| r.get(0)).collect())
+    }
+
+    pub async fn decode_cursor(&self) -> Result<Option<QueuePos>> {
+        let row = sqlx::query("SELECT ts_us, signature FROM decode_cursor WHERE id = 1").fetch_optional(&self.pool).await?;
+        Ok(row.map(|r| QueuePos { ts_us: r.get(0), signature: r.get(1) }))
+    }
+
+    /// Create the decode cursor if there is none, at the newest swap queued so
+    /// far: everything already queued then counts as backlog, and only swaps
+    /// listed from now on count as new. Call before listing. With an empty
+    /// queue no cursor is made and every swap counts as new.
+    pub async fn init_decode_cursor(&self) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO decode_cursor (id, ts_us, signature)
+             SELECT 1, ts_us, signature FROM fill_queue ORDER BY ts_us DESC, signature DESC LIMIT 1",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Move the decode cursor forward to `pos`. Never moves it back, so a
+    /// retried or overlapping run can't undo a later one.
+    pub async fn advance_decode_cursor(&self, pos: &QueuePos) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO decode_cursor (id, ts_us, signature) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET ts_us = excluded.ts_us, signature = excluded.signature
+             WHERE (excluded.ts_us, excluded.signature) > (decode_cursor.ts_us, decode_cursor.signature)",
+        )
+        .bind(pos.ts_us)
+        .bind(&pos.signature)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Plan one run: new swaps (after the cursor) first, then backlog swaps at
+    /// or before it, listed at or after `backlog_since_us` (the visible
+    /// window's start), both oldest first, at most `cap` in all. Swaps that
+    /// failed `max_attempts` times are left out.
+    pub async fn decode_plan(&self, cap: i64, backlog_since_us: Option<i64>, max_attempts: i64) -> Result<DecodePlan> {
+        let cap = cap.max(0);
+        let cursor = self.decode_cursor().await?;
+        let (c_ts, c_sig) = match &cursor {
+            Some(c) => (Some(c.ts_us), Some(c.signature.clone())),
+            None => (None, None),
+        };
+        let fresh_rows = sqlx::query(
+            "SELECT ts_us, signature FROM fill_queue
+             WHERE status = 'pending' AND attempts < ?3
+               AND (?1 IS NULL OR (ts_us, signature) > (?1, ?2))
+             ORDER BY ts_us ASC, signature ASC LIMIT ?4",
+        )
+        .bind(c_ts)
+        .bind(&c_sig)
+        .bind(max_attempts)
+        .bind(cap)
+        .fetch_all(&self.pool)
+        .await?;
+        let cursor_after_fresh = fresh_rows.last().map(|r| QueuePos { ts_us: r.get(0), signature: r.get(1) });
+        let fresh: Vec<String> = fresh_rows.into_iter().map(|r| r.get(1)).collect();
+
+        let mut backlog = Vec::new();
+        let room = cap - fresh.len() as i64;
+        if let (Some(ts), Some(sig), true) = (c_ts, &c_sig, room > 0) {
+            let rows = sqlx::query(
+                "SELECT signature FROM fill_queue
+                 WHERE status = 'pending' AND attempts < ?3
+                   AND (ts_us, signature) <= (?1, ?2)
+                   AND (?4 IS NULL OR ts_us >= ?4)
+                 ORDER BY ts_us ASC, signature ASC LIMIT ?5",
+            )
+            .bind(ts)
+            .bind(sig)
+            .bind(max_attempts)
+            .bind(backlog_since_us)
+            .bind(room)
+            .fetch_all(&self.pool)
+            .await?;
+            backlog = rows.into_iter().map(|r| r.get(0)).collect();
+        }
+        Ok(DecodePlan { fresh, backlog, cursor_after_fresh })
     }
 
     /// Save a decoded transaction and mark it done in one database transaction.

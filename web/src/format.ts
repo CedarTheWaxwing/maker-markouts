@@ -61,6 +61,20 @@ export function shortDate(ts: number): string {
   return day.format(ts * 1000)
 }
 
+const minute = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  timeZone: 'UTC',
+})
+
+/** "Dec 4, 14:37" in UTC, for the "data through" lines. */
+export function throughTime(ts: number): string {
+  return minute.format(ts * 1000)
+}
+
 /**
  * Share of listed swaps that are decoded, as a whole percent. Rounds down so a
  * window that isn't finished never reads 100%, and shows "<1" rather than 0 once

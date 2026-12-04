@@ -85,7 +85,7 @@ async fn health(State(s): State<AppState>) -> Json<Value> {
 
 async fn overview_route(State(s): State<AppState>) -> ApiResult {
     let store = s.store.clone();
-    s.cached("overview".into(), || async move { overview(&store, None).await }).await
+    s.cached("overview".into(), || async move { overview(&store, None, None).await }).await
 }
 
 async fn live_route(State(s): State<AppState>) -> Result<Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
@@ -108,7 +108,7 @@ async fn live_route(State(s): State<AppState>) -> Result<Sse<impl tokio_stream::
 
 async fn coverage(State(s): State<AppState>) -> ApiResult {
     let store = s.store.clone();
-    s.cached("coverage".into(), || async move { coverage_json(&store, None).await }).await
+    s.cached("coverage".into(), || async move { coverage_json(&store, None, None).await }).await
 }
 
 #[tokio::main]

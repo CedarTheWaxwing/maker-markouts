@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use flint_indexer::decode::{decode_transaction, parse_rpc_json};
-use flint_indexer::export::{write_snapshot, ExportOptions};
+use flint_indexer::export::{delays, write_snapshot, ExportOptions, MAX_DECODES_PER_RUN, MAX_RPC_FAILURES_IN_A_ROW};
 use flint_indexer::flint_api::{FlintApi, MAINNET_API, MAX_FILLS_PER_CALL};
 use flint_indexer::markouts::{HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
 use flint_indexer::report::{reference_for, venue_report, PRICE_LOOKBACK_S};
@@ -105,8 +105,8 @@ enum Cmd {
         /// Comma separated pairs to index (default: every pair Flint lists).
         #[arg(long, value_delimiter = ',')]
         pairs: Option<Vec<String>>,
-        /// Most transactions to decode this run.
-        #[arg(long, default_value_t = 50_000)]
+        /// Most transactions to decode this run: new swaps first, then the backlog.
+        #[arg(long, env = "MAX_DECODES_PER_RUN", default_value_t = MAX_DECODES_PER_RUN)]
         max_decode: i64,
         /// RPC requests per second.
         #[arg(long, default_value_t = 3.0)]
@@ -144,12 +144,14 @@ async fn main() -> Result<()> {
         Cmd::Pairs => pairs(&store, &api).await?,
         Cmd::List { pair, days } => list(&store, &api, &pair, days).await?,
         Cmd::Decode { limit, rps, workers, no_raw } => {
-            decode(&store, Arc::new(Rpc::new(&cli.rpc, rps)), limit, workers, !no_raw).await?
+            let sigs = store.pending(limit, MAX_ATTEMPTS).await?;
+            decode(&store, Arc::new(Rpc::new(&cli.rpc, rps)), sigs, workers, !no_raw).await?;
         }
         Cmd::Backfill { pair, days, limit, rps } => {
             pairs(&store, &api).await?;
             list(&store, &api, &pair, days).await?;
-            decode(&store, Arc::new(Rpc::new(&cli.rpc, rps)), limit, 4, true).await?;
+            let sigs = store.pending(limit, MAX_ATTEMPTS).await?;
+            decode(&store, Arc::new(Rpc::new(&cli.rpc, rps)), sigs, 4, true).await?;
             stats(&store).await?;
         }
         Cmd::Stats => stats(&store).await?,
@@ -202,6 +204,8 @@ async fn update(
     max_decode: i64,
     rps: f64,
 ) -> Result<()> {
+    // Before listing: on the first run with a cursor, everything queued so far is backlog.
+    store.init_decode_cursor().await?;
     pairs(store, api).await.context("list pairs")?;
     let strict = pairs_arg.is_some();
     let targets = match pairs_arg {
@@ -219,7 +223,21 @@ async fn update(
     if (strict && !failed.is_empty()) || failed.len() * 10 > targets.len() {
         bail!("listing failed for {} of {} pairs: {}", failed.len(), targets.len(), failed.join(", "));
     }
-    decode(store, Arc::new(Rpc::new(rpc_url, rps)), max_decode, 4, false).await.context("decode")?;
+    // New swaps since the last run first, then the backlog inside the visible window, oldest first.
+    let window_start = delays(now_us() / 1_000_000).venue_cutoff - days as i64 * 86_400;
+    let plan = store.decode_plan(max_decode, Some(window_start * 1_000_000), MAX_ATTEMPTS).await?;
+    tracing::info!(new = plan.fresh.len(), backlog = plan.backlog.len(), cap = max_decode, "decode plan");
+    let rpc = Arc::new(Rpc::new(rpc_url, rps));
+    let fresh = decode(store, rpc.clone(), plan.fresh, 4, false).await.context("decode new swaps")?;
+    // Every new swap was tried (decoded, marked, or left pending with an
+    // attempt counted, to retry as backlog), so the cursor can move past them.
+    // A run stopped by RPC failures keeps the cursor where it was.
+    if !fresh.stopped_early {
+        if let Some(pos) = &plan.cursor_after_fresh {
+            store.advance_decode_cursor(pos).await?;
+        }
+        decode(store, rpc, plan.backlog, 4, false).await.context("decode backlog")?;
+    }
     if let Err(e) = refresh_makers(store, &Rpc::new(rpc_url, rps)).await {
         tracing::warn!(error = %e, "maker accounts not refreshed, keeping the stored ones");
     }
@@ -287,19 +305,39 @@ async fn list(store: &Store, api: &FlintApi, pair: &str, days: f64) -> Result<()
     Ok(())
 }
 
-async fn decode(store: &Store, rpc: Arc<Rpc>, limit: i64, workers: usize, keep_raw: bool) -> Result<()> {
-    const MAX_ATTEMPTS: i64 = 5;
-    let sigs = store.pending(limit, MAX_ATTEMPTS).await?;
+/// A swap that failed this many runs is left out of later runs.
+const MAX_ATTEMPTS: i64 = 5;
+
+struct DecodeOutcome {
+    /// True when the run stopped after too many RPC failures in a row.
+    stopped_early: bool,
+}
+
+/// Decode `sigs` in order with a few workers sharing the RPC's rate limit.
+/// Stops taking new signatures after [`MAX_RPC_FAILURES_IN_A_ROW`] RPC
+/// failures in a row; the rest stay queued.
+async fn decode(store: &Store, rpc: Arc<Rpc>, sigs: Vec<String>, workers: usize, keep_raw: bool) -> Result<DecodeOutcome> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     tracing::info!(queued = sigs.len(), "decoding");
     let sigs = Arc::new(tokio::sync::Mutex::new(sigs.into_iter()));
+    let failures_in_a_row = Arc::new(AtomicUsize::new(0));
     let mut set = JoinSet::new();
     for _ in 0..workers.max(1) {
-        let (store, rpc, sigs) = (store.clone(), rpc.clone(), sigs.clone());
+        let (store, rpc, sigs, streak) = (store.clone(), rpc.clone(), sigs.clone(), failures_in_a_row.clone());
         set.spawn(async move {
             let (mut ok, mut fills, mut errs) = (0usize, 0usize, 0usize);
             loop {
+                if streak.load(Ordering::Relaxed) >= MAX_RPC_FAILURES_IN_A_ROW {
+                    break;
+                }
                 let Some(sig) = sigs.lock().await.next() else { break };
-                match rpc.get_transaction(&sig).await {
+                let result = rpc.get_transaction(&sig).await;
+                if result.is_err() {
+                    streak.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    streak.store(0, Ordering::Relaxed);
+                }
+                match result {
                     Ok(Some((tx, raw))) => match decode_transaction(&tx) {
                         Ok(d) => {
                             if !d.skipped_kinds.is_empty() {
@@ -335,8 +373,12 @@ async fn decode(store: &Store, rpc: Arc<Rpc>, limit: i64, workers: usize, keep_r
         fills += b;
         errs += c;
     }
+    let stopped_early = failures_in_a_row.load(Ordering::Relaxed) >= MAX_RPC_FAILURES_IN_A_ROW;
+    if stopped_early {
+        tracing::warn!(left = sigs.lock().await.len(), "stopped after {MAX_RPC_FAILURES_IN_A_ROW} RPC failures in a row");
+    }
     tracing::info!(decoded = ok, new_fills = fills, errors = errs, "decode done");
-    Ok(())
+    Ok(DecodeOutcome { stopped_early })
 }
 
 /// Windows closer than this are fetched as one, to save requests.
@@ -380,7 +422,7 @@ fn print_stats(title: &str, stats: &[HorizonStat]) {
 }
 
 async fn markouts(store: &Store, pair: Option<&str>, horizons: &[i64], max_age: i64) -> Result<()> {
-    let r = venue_report(store, pair, horizons, max_age, None).await?;
+    let r = venue_report(store, pair, horizons, max_age, None, None).await?;
     for p in &r.pairs {
         print_stats(
             &format!("{}  ({} fills, {} makers, source {}, max age {max_age}s)", p.pair, p.fills, p.makers, p.source),

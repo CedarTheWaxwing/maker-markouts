@@ -4,7 +4,7 @@
 //! Layout under the output folder:
 //!
 //! ```text
-//! meta.json                  generated_at, cutoff, delay_days, collecting_since, windows, pairs
+//! meta.json                  generated_at, venue_cutoff, pair_cutoff, delays, collecting_since, windows, pairs
 //! <window>/overview.json     same as GET /api/overview: { markouts, fills }
 //! <window>/coverage.json     same as GET /api/coverage
 //! ```
@@ -13,10 +13,11 @@
 //! temporary folder first and swapped in only when every file succeeded.
 //!
 //! Privacy: the snapshot is built from a trimmed copy of the database holding
-//! only fills older than [`SNAPSHOT_DELAY_DAYS`], with no maker wallet
-//! addresses. Every figure pools all makers, pairs with a single maker are held
-//! back from the pair table (see [`crate::guard`]), and no file carries a maker
-//! index. As a last check, the written files are scanned for every maker
+//! only fills older than [`VENUE_DELAY_MINUTES`], with no maker wallet
+//! addresses. Fills on pairs traded by fewer than 3 makers in the window are
+//! held to [`PAIR_DELAY_HOURS`] everywhere (see [`crate::report::apply_delays`]).
+//! Every figure pools all makers, pairs with a single maker are held back from
+//! the pair table (see [`crate::guard`]), and no file carries a maker index. As a last check, the written files are scanned for every maker
 //! address the database knows, and the export fails if one turns up.
 
 use std::path::{Path, PathBuf};
@@ -26,11 +27,28 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::markouts::DEFAULT_HORIZONS;
-use crate::report::{coverage_json, overview};
+use crate::report::{coverage_json, overview, Delays};
 use crate::store::Store;
 
-/// The published snapshot only holds fills older than this many days.
-pub const SNAPSHOT_DELAY_DAYS: i64 = 7;
+/// Venue wide figures (headline, curve, size table, latest fills, and pairs
+/// traded by at least 3 makers) hold fills older than this many minutes.
+pub const VENUE_DELAY_MINUTES: i64 = 60;
+/// Fills on pairs traded by fewer than 3 makers in the window are published
+/// only once they are this many hours old, in every figure.
+pub const PAIR_DELAY_HOURS: i64 = 24;
+
+/// Most transactions one scheduled run decodes (new swaps plus backlog).
+/// Sized for the Helius free plan (1M credits a month, 1 credit per
+/// getTransaction): 48 runs a day for 30 days at the full cap is 864,000
+/// calls, leaving room for the maker account refresh (10 credits a run). At
+/// `--rps 3` a full run of RPC calls takes about 4 minutes, well inside the
+/// 30 minute schedule. Override with `--max-decode` or `MAX_DECODES_PER_RUN`.
+pub const MAX_DECODES_PER_RUN: i64 = 600;
+
+/// A run stops decoding after this many RPC failures in a row (each already
+/// retried with backoff), so an outage or a rate limit doesn't burn the run.
+/// The swaps it didn't reach stay queued for the next run.
+pub const MAX_RPC_FAILURES_IN_A_ROW: usize = 20;
 
 /// Largest file the export will write.
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -41,8 +59,8 @@ pub struct ExportOptions {
     /// Length of the rolling window in days.
     pub days: u32,
     pub out: PathBuf,
-    /// "Now" in unix seconds. The snapshot holds fills before `now` minus
-    /// [`SNAPSHOT_DELAY_DAYS`], and the rolling window ends at that cutoff.
+    /// "Now" in unix seconds. The cutoffs come from it (see [`delays`]), and
+    /// the rolling window ends at the venue cutoff.
     pub now: i64,
 }
 
@@ -166,7 +184,7 @@ pub async fn write_snapshot(store: &Store, opts: &ExportOptions) -> Result<Expor
         let wallets = wallet_strings(&store.maker_accounts().await?);
         store.copy_to(&db_copy).await.context("copy database")?;
         let published = Store::open_file(&db_copy).await?;
-        published.trim_for_publishing(cutoff(opts.now)).await.context("trim database")?;
+        published.trim_for_publishing(delays(opts.now).venue_cutoff).await.context("trim database")?;
         let r = write_all(&published, opts, &tmp).await;
         published.pool.close().await;
         let summary = r?;
@@ -204,9 +222,9 @@ pub async fn write_snapshot(store: &Store, opts: &ExportOptions) -> Result<Expor
     Ok(summary)
 }
 
-/// The newest fill time a snapshot built at `now` may contain (exclusive).
-pub fn cutoff(now: i64) -> i64 {
-    now - SNAPSHOT_DELAY_DAYS * 86_400
+/// The cutoffs (exclusive, unix seconds) for a snapshot built at `now`.
+pub fn delays(now: i64) -> Delays {
+    Delays { venue_cutoff: now - VENUE_DELAY_MINUTES * 60, pair_cutoff: now - PAIR_DELAY_HOURS * 3600 }
 }
 
 fn remove_db_files(path: &Path) {
@@ -218,7 +236,8 @@ fn remove_db_files(path: &Path) {
 /// `store` must already be trimmed to the cutoff (see `write_snapshot`).
 async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<ExportSummary> {
     let mut w = Writer { root: root.to_path_buf(), summary: ExportSummary::default() };
-    let end = cutoff(opts.now);
+    let d = delays(opts.now);
+    let end = d.venue_cutoff;
     let rolling_key = format!("{}d", opts.days);
     let windows = [
         (rolling_key.clone(), if opts.days == 1 { "Last day".to_string() } else { format!("Last {} days", opts.days) }, Some(end - opts.days as i64 * 86_400)),
@@ -226,29 +245,43 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
     ];
 
     let mut window_meta = Vec::new();
+    // First and last published fill across all history, after the delays.
+    let mut span = (None, None);
+    let mut pairs: Vec<String> = Vec::new();
     for (key, label, since) in &windows {
-        w.write(&format!("{key}/overview.json"), &overview(store, *since).await?)?;
-        w.write(&format!("{key}/coverage.json"), &coverage_json(store, *since).await?)?;
+        let o = overview(store, *since, Some(d)).await?;
+        w.write(&format!("{key}/overview.json"), &o)?;
+        w.write(&format!("{key}/coverage.json"), &coverage_json(store, *since, Some(d)).await?)?;
         window_meta.push(WindowMeta {
             key: key.clone(),
             label: label.clone(),
             start: *since,
             end,
-            fills: store.coverage(*since).await?.fills,
-            makers: store.maker_summary(*since).await?.len(),
+            fills: o.markouts.fills as i64,
+            makers: o.markouts.makers,
         });
+        if since.is_none() {
+            let m = &o.markouts;
+            span = (m.first_ts, m.last_ts);
+            // Pairs with a published fill, so a new pair on the pair delay isn't named early.
+            pairs.extend(m.pairs.iter().map(|p| p.pair.clone()));
+            pairs.extend(m.hidden.iter().map(|p| p.pair.clone()));
+            pairs.extend(m.unpriced.iter().map(|p| p.pair.clone()));
+            pairs.sort();
+        }
     }
 
-    let pairs: Vec<String> = store.fills_by_pair(None).await?.into_iter().map(|(p, _, _)| p).collect();
     w.write(
         "meta.json",
         &json!({
             "generated_at": iso_utc(opts.now),
             "generated_at_unix": opts.now,
-            "cutoff": end,
-            "delay_days": SNAPSHOT_DELAY_DAYS,
-            "collecting_since": store.earliest_fill_ts().await?,
-            "latest_fill": store.latest_fill_ts().await?,
+            "venue_cutoff": d.venue_cutoff,
+            "pair_cutoff": d.pair_cutoff,
+            "venue_delay_minutes": VENUE_DELAY_MINUTES,
+            "pair_delay_hours": PAIR_DELAY_HOURS,
+            "collecting_since": span.0,
+            "latest_fill": span.1,
             "default_window": rolling_key,
             "windows": window_meta,
             "pairs": pairs,

@@ -19,6 +19,10 @@ export type PairReport = {
   fills: number
   notional: number
   stats: HorizonStat[]
+  /** Unix seconds this row's data runs up to. Null in the local API (no delay). */
+  through: number | null
+  /** True when the pair has fewer than 3 makers and runs on the pair delay. */
+  pair_delay: boolean
 }
 
 export type SizeReport = {
@@ -56,6 +60,10 @@ export type VenueReport = {
   hidden: HiddenPair[]
   overall: HorizonStat[]
   by_size: SizeReport[]
+  /** Unix seconds the venue wide figures run up to. Null in the local API. */
+  venue_through: number | null
+  /** Unix seconds fills on pairs with fewer than 3 makers run up to. Null in the local API. */
+  pair_through: number | null
 }
 
 export type FillView = {
@@ -76,6 +84,8 @@ export type FillsResponse = {
   fills: FillView[]
   /** Fills in the window left out: no reference price, or a pair with a single maker. */
   left_out: number
+  venue_through: number | null
+  pair_through: number | null
 }
 
 export type Overview = { markouts: VenueReport; fills: FillsResponse }
@@ -123,9 +133,11 @@ export type Meta = {
   generated_at: string
   generated_at_unix: number
   /** Unix seconds: the snapshot holds only fills before this. */
-  cutoff: number
-  /** How many days the snapshot trails the build (cutoff = build time minus this). */
-  delay_days: number
+  venue_cutoff: number
+  /** Unix seconds: fills on pairs with fewer than 3 makers are held to before this. */
+  pair_cutoff: number
+  venue_delay_minutes: number
+  pair_delay_hours: number
   collecting_since: number | null
   latest_fill: number | null
   default_window: string

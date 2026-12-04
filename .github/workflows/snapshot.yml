@@ -1,5 +1,11 @@
-# Daily snapshot: update the collected data, export static JSON, build the page
-# in static mode and deploy it to Cloudflare Pages.
+# Snapshot every 30 minutes: update the collected data, export static JSON,
+# build the page in static mode and deploy it to Cloudflare Pages.
+#
+# Each run is incremental: Flint's listing resumes from each pair's cursor, and
+# decoding takes every swap listed since the last run first (the decode cursor
+# in the database), then spends what is left of MAX_DECODES_PER_RUN (600, set
+# in indexer/src/export.rs) on the backlog, oldest first. Writes are keyed on
+# signature, so a retried run adds no duplicate fills.
 #
 # The SQLite database lives in the Actions cache between runs. Caches can't be
 # overwritten, so each run saves under a new key and the next run restores the
@@ -14,14 +20,15 @@
 # Secrets: SOLANA_RPC_URL, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 # Optional variable: CF_PAGES_PROJECT (defaults to maker-markouts).
 
-name: Daily snapshot
+name: Snapshot
 
 on:
   push:
     branches: [main]
     paths: ["web/**"]
   schedule:
-    - cron: "0 6 * * *"
+    # Every 30 minutes, off the hour: GitHub delays scheduled runs most at :00.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
       fresh:
@@ -42,7 +49,9 @@ permissions:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # A normal run takes a few minutes. One that runs past 30 makes the next
+    # scheduled run wait in the queue (see concurrency), never run alongside it.
+    timeout-minutes: 45
     env:
       UI_ONLY: ${{ github.event_name == 'push' }}
     steps:
@@ -97,7 +106,7 @@ jobs:
         run: >
           cargo run --release --bin flint-indexer --
           --db "sqlite://${{ github.workspace }}/state/flint.db"
-          export --days 30 --out ../web/public/data --rps 3 --max-decode 6000
+          export --days 30 --out ../web/public/data --rps 3
           ${{ env.UI_ONLY == 'true' && '--no-index' || '' }}
 
       # Saved even when the export failed: writes are idempotent, so partial

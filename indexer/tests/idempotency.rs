@@ -124,3 +124,111 @@ async fn decoded_signatures_leave_the_queue() {
     store.save_decoded(&d, Some(&raw)).await.unwrap();
     assert_eq!(store.pending(10, 5).await.unwrap(), vec!["other".to_string()]);
 }
+
+/// Queue times in microseconds. "old_*" were queued before the decode cursor
+/// was made, so they are backlog; "new_*" arrive after it.
+async fn queue_with_cursor(store: &Store) {
+    store
+        .enqueue_page("WSOL/USDC", &[api_fill("old_c", 300), api_fill("old_b", 200), api_fill("old_a", 100), api_fill("too_old", 10)])
+        .await
+        .unwrap();
+    store.init_decode_cursor().await.unwrap();
+    store.enqueue_page("WSOL/USDC", &[api_fill("new_c", 600), api_fill("new_b", 500), api_fill("new_a", 400)]).await.unwrap();
+}
+
+#[tokio::test]
+async fn new_swaps_are_decoded_before_the_backlog() {
+    let store = memory_store().await;
+    queue_with_cursor(&store).await;
+    // The visible window starts at 50, so "too_old" is not spent on.
+    let plan = store.decode_plan(100, Some(50), 5).await.unwrap();
+    assert_eq!(plan.fresh, vec!["new_a", "new_b", "new_c"]);
+    assert_eq!(plan.backlog, vec!["old_a", "old_b", "old_c"]);
+    assert_eq!(plan.cursor_after_fresh.unwrap().signature, "new_c");
+}
+
+#[tokio::test]
+async fn the_per_run_cap_covers_new_swaps_and_backlog_together() {
+    let store = memory_store().await;
+    queue_with_cursor(&store).await;
+
+    // Room for 4: all 3 new swaps, then 1 from the backlog, oldest first.
+    let plan = store.decode_plan(4, Some(50), 5).await.unwrap();
+    assert_eq!(plan.fresh, vec!["new_a", "new_b", "new_c"]);
+    assert_eq!(plan.backlog, vec!["old_a"]);
+
+    // Room for 2: new swaps only, and the cursor stops after the last one taken.
+    let plan = store.decode_plan(2, Some(50), 5).await.unwrap();
+    assert_eq!(plan.fresh, vec!["new_a", "new_b"]);
+    assert!(plan.backlog.is_empty());
+    store.advance_decode_cursor(plan.cursor_after_fresh.as_ref().unwrap()).await.unwrap();
+    // Pretend both were decoded; the next run starts with the new swap it didn't reach.
+    for sig in &plan.fresh {
+        store.mark(sig, "decoded", None).await.unwrap();
+    }
+    let next = store.decode_plan(2, Some(50), 5).await.unwrap();
+    assert_eq!(next.fresh, vec!["new_c"]);
+    assert_eq!(next.backlog, vec!["old_a"]);
+}
+
+#[tokio::test]
+async fn the_decode_cursor_never_moves_back() {
+    let store = memory_store().await;
+    queue_with_cursor(&store).await;
+    let far = flint_indexer::store::QueuePos { ts_us: 600, signature: "new_c".into() };
+    let near = flint_indexer::store::QueuePos { ts_us: 400, signature: "new_a".into() };
+    store.advance_decode_cursor(&far).await.unwrap();
+    // A retried run that planned earlier tries to move it back.
+    store.advance_decode_cursor(&near).await.unwrap();
+    assert_eq!(store.decode_cursor().await.unwrap(), Some(far));
+}
+
+#[tokio::test]
+async fn a_failed_new_swap_is_retried_as_backlog() {
+    let store = memory_store().await;
+    queue_with_cursor(&store).await;
+    let plan = store.decode_plan(3, Some(50), 5).await.unwrap();
+    store.advance_decode_cursor(plan.cursor_after_fresh.as_ref().unwrap()).await.unwrap();
+    store.mark("new_a", "decoded", None).await.unwrap();
+    store.bump_attempt("new_b", "rpc: gave up after 7 attempts").await.unwrap();
+    store.mark("new_c", "missing", Some("rpc returned null")).await.unwrap();
+    let next = store.decode_plan(100, Some(50), 5).await.unwrap();
+    assert!(next.fresh.is_empty());
+    // new_b is retried in time order with the rest of the backlog; new_c is unavailable and counted apart.
+    assert_eq!(next.backlog, vec!["old_a", "old_b", "old_c", "new_b"]);
+    assert_eq!(store.coverage(None).await.unwrap().missing, 1);
+}
+
+#[tokio::test]
+async fn running_the_same_batch_twice_gives_the_same_fill_count() {
+    let store = memory_store().await;
+    let decoded: Vec<_> = FIXTURES.iter().map(|n| fixture(n)).collect();
+    let page: Vec<FillEvent> = decoded.iter().enumerate().map(|(i, (d, _))| api_fill(&d.signature, 100 + i as u64)).collect();
+    store.enqueue_page("WSOL/USDC", &page).await.unwrap();
+
+    // Two runs plan before either saves (an overlap, or a retry of a run that died after saving).
+    let first = store.decode_plan(100, None, 5).await.unwrap();
+    let second = store.decode_plan(100, None, 5).await.unwrap();
+    assert_eq!(first, second);
+
+    let run = |plan: flint_indexer::store::DecodePlan| {
+        let store = store.clone();
+        let decoded = decoded.clone();
+        async move {
+            for sig in plan.fresh.iter().chain(&plan.backlog) {
+                let (d, _) = decoded.iter().find(|(d, _)| &d.signature == sig).unwrap();
+                store.save_decoded(d, None).await.unwrap();
+            }
+            if let Some(pos) = &plan.cursor_after_fresh {
+                store.advance_decode_cursor(pos).await.unwrap();
+            }
+            count(&store, "fills").await
+        }
+    };
+    let after_first = run(first).await;
+    let after_second = run(second).await;
+    assert_eq!(after_first, decoded.iter().map(|(d, _)| d.fills.len() as i64).sum::<i64>());
+    assert_eq!(after_first, after_second);
+    // And a third run finds nothing left to do.
+    assert_eq!(store.decode_plan(100, None, 5).await.unwrap(), Default::default());
+}

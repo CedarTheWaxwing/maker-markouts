@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, DATA_MODE, setDataWindow, type Coverage, type HorizonStat, type Meta, type Overview, type VenueReport } from './api'
-import { bps, count, dateRange, shortDate, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, tone, usd } from './format'
+import { bps, count, dateRange, shortDate, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
 import { curveGap, findings } from './insights'
 import { AUTHOR } from './site'
 import { LiveFeed } from './LiveFeed'
@@ -12,6 +12,28 @@ const HEADLINE_HORIZON = 60
 
 /** The pair rule, as in indexer/src/guard.rs: a pair is listed once this many distinct makers traded it. */
 const MIN_PAIR_MAKERS = 2
+
+/** Also from guard.rs: pairs with fewer makers than this run on the longer pair delay. */
+const VENUE_DELAY_MAKERS = 3
+
+/**
+ * "Data through Dec 4, 14:37 UTC; pairs traded by fewer than 3 makers through Dec 3, 15:37 UTC."
+ * Null in the local API, which has no delay. `slowToo` adds the pair delay clause, for sections that
+ * pool fills from every pair.
+ */
+function throughLine(venue: number | null, pair: number | null, slowToo = true): string | null {
+  if (venue === null) return null
+  const tail =
+    slowToo && pair !== null
+      ? `; pairs traded by fewer than ${VENUE_DELAY_MAKERS} makers through ${throughTime(pair)} UTC`
+      : ''
+  return `Data through ${throughTime(venue)} UTC${tail}.`
+}
+
+function Through({ venue, pair }: { venue: number | null; pair: number | null }) {
+  const line = throughLine(venue, pair)
+  return line ? <p className="note through">{line}</p> : null
+}
 
 /** Old links looked like ?maker=9. There are no maker pages now, so drop the parameter and show the overview. */
 function dropMakerParam() {
@@ -191,6 +213,8 @@ function VenueView({ overview }: { overview: Overview }) {
         )}
       </p>
 
+      <Through venue={report.venue_through} pair={report.pair_through} />
+
       <MarkoutCurve stats={report.overall} />
       {gap && <p className="note curve-note">{gap}</p>}
 
@@ -256,12 +280,15 @@ function VenueView({ overview }: { overview: Overview }) {
           )}
           n/a: no reference trade in the prior 60 seconds.
         </p>
+        <Through venue={fills.venue_through} pair={fills.pair_through} />
       </section>
     </article>
   )
 }
 
 function PairTable({ report }: { report: VenueReport }) {
+  const delayed = report.venue_through !== null
+  const anySlow = report.pairs.some((p) => p.pair_delay)
   return (
     <section className="block">
       <h3>By pair</h3>
@@ -286,6 +313,7 @@ function PairTable({ report }: { report: VenueReport }) {
                   </th>
                 ))}
                 <th scope="col">Binance ref</th>
+                {delayed && <th scope="col">Data through (UTC)</th>}
               </tr>
             </thead>
             <tbody>
@@ -301,6 +329,16 @@ function PairTable({ report }: { report: VenueReport }) {
                   <td className="source" title={p.source.replace('binance:', 'Binance ')}>
                     {refSymbol(p.source)}
                   </td>
+                  {delayed && (
+                    <td
+                      className="time"
+                      title={
+                        p.pair_delay ? `Traded by fewer than ${VENUE_DELAY_MAKERS} makers, so this row lags the rest of the page` : undefined
+                      }
+                    >
+                      {p.through === null ? '' : throughTime(p.through)}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -316,6 +354,14 @@ function PairTable({ report }: { report: VenueReport }) {
       {report.unpriced.length > 0 && (
         <p className="note">
           No reference price: {report.unpriced.map((p) => `${p.pair} (${count(p.fills)} fills)`).join(', ')}.
+        </p>
+      )}
+      {delayed && report.venue_through !== null && (
+        <p className="note through">
+          Pairs traded by {VENUE_DELAY_MAKERS} or more makers run through {throughTime(report.venue_through)} UTC.
+          {anySlow &&
+            report.pair_through !== null &&
+            ` Pairs traded by ${MIN_PAIR_MAKERS} makers run through ${throughTime(report.pair_through)} UTC, so they lag the rest of the page.`}
         </p>
       )}
     </section>
@@ -335,6 +381,9 @@ function HiddenSection({ report }: { report: VenueReport }) {
         headline curve and the fill size figures, which pool all makers.
       </p>
       <p className="note">Pairs: {pairs}.</p>
+      {report.pair_through !== null && (
+        <p className="note through">Fill counts through {throughTime(report.pair_through)} UTC.</p>
+      )}
     </section>
   )
 }
@@ -457,8 +506,16 @@ function SizeTable({ report }: { report: VenueReport }) {
         All makers, notional weighted, priced pairs only. Larger fills that give back more after the fill point to
         better informed takers. Grey: fewer than {MIN_FILLS} fills.
       </p>
+      <Through venue={report.venue_through} pair={report.pair_through} />
     </section>
   )
+}
+
+/** 60 -> "about an hour", 90 -> "about 90 minutes". */
+function delayPhrase(minutes: number): string {
+  if (minutes === 60) return 'about an hour'
+  if (minutes % 60 === 0) return `about ${minutes / 60} hours`
+  return `about ${minutes} minutes`
 }
 
 /** Static mode only: what this snapshot covers, how fresh it is, and the window toggle. */
@@ -483,15 +540,16 @@ function SnapshotBar({
     <div className="snapshot">
       <div>
         <p>
-          Data is delayed by {meta.delay_days} {meta.delay_days === 1 ? 'day' : 'days'}: it shows fills up to{' '}
-          {shortDate(meta.cutoff)}. {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}.{' '}
-          {meta.latest_fill !== null && `Latest fill ${shortDate(meta.latest_fill)}, `}snapshot built{' '}
-          {timeAgo(meta.generated_at_unix)}, refreshed daily.
+          Venue wide figures run {delayPhrase(meta.venue_delay_minutes)} behind. Pairs traded by fewer than{' '}
+          {VENUE_DELAY_MAKERS} makers run {meta.pair_delay_hours} hours behind.{' '}
+          {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}. Snapshot built{' '}
+          {timeAgo(meta.generated_at_unix)}, refreshed every 30 minutes.
           {meta.collecting_since !== null && ` Collecting since ${shortDate(meta.collecting_since)}.`}
         </p>
         {sentence && (
           <p className="partial">
-            Partial sample. {sentence} The rest are queued, oldest first, and fill in with each daily run.
+            Partial sample. {sentence} New swaps are decoded first on each run; the rest of the window fills in
+            oldest first.
           </p>
         )}
       </div>

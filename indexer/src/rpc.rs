@@ -11,6 +11,15 @@ use crate::decode::{parse_rpc_json, RpcTransaction};
 
 pub const PUBLIC_MAINNET_RPC: &str = "https://api.mainnet-beta.solana.com";
 
+/// JSON-RPC errors worth retrying: rate limits sent as a JSON-RPC error,
+/// an unhealthy or lagging node, and internal errors. Anything else (such as
+/// a malformed signature) fails at once.
+pub fn is_transient(err: &Value) -> bool {
+    let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
+    let message = err.get("message").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    matches!(code, 429 | -32429 | -32005 | -32603) || message.contains("rate limit") || message.contains("too many requests")
+}
+
 pub struct Rpc {
     http: reqwest::Client,
     url: String,
@@ -65,10 +74,14 @@ impl Rpc {
                 Ok(r) => {
                     // Never let the URL (which can hold an API key) into errors or logs.
                     let v: Value = r.json().await.map_err(|e| anyhow::anyhow!("rpc json: {}", e.without_url()))?;
-                    if let Some(err) = v.get("error") {
-                        bail!("{method}: {err}");
+                    match v.get("error") {
+                        None => return Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+                        Some(err) if is_transient(err) => {
+                            tracing::warn!(error = %err, method, attempt, "rpc error, retrying");
+                            None
+                        }
+                        Some(err) => bail!("{method}: {err}"),
                     }
-                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
                 }
                 Err(e) => {
                     tracing::warn!(error = %e.without_url(), method, attempt, "rpc request failed");
@@ -120,5 +133,18 @@ impl Rpc {
         let raw = result.to_string();
         let tx = parse_rpc_json(&raw).context("parse transaction")?;
         Ok(Some((tx, raw)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limits_and_lagging_nodes_are_retried() {
+        assert!(is_transient(&json!({"code": -32429, "message": "rate limited"})));
+        assert!(is_transient(&json!({"code": -32005, "message": "Node is behind by 120 slots"})));
+        assert!(is_transient(&json!({"code": -32000, "message": "Too many requests for a specific RPC call"})));
+        assert!(!is_transient(&json!({"code": -32602, "message": "Invalid param: WrongSize"})));
     }
 }
