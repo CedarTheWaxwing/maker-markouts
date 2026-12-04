@@ -79,7 +79,10 @@ impl Rpc {
             if attempt > self.max_retries {
                 bail!("{method}: gave up after {attempt} attempts");
             }
-            let backoff = retry_after.unwrap_or(Duration::from_millis(500 * 2u64.pow(attempt.min(6))));
+            // Never retry sooner than our own backoff: a provider that sends
+            // Retry-After: 0 would otherwise get hammered with instant retries.
+            let own = Duration::from_millis(500 * 2u64.pow(attempt.min(6)));
+            let backoff = retry_after.map_or(own, |w| w.max(own));
             sleep(backoff).await;
         }
     }

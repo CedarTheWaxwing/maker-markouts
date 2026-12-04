@@ -97,7 +97,7 @@ jobs:
         run: >
           cargo run --release --bin flint-indexer --
           --db "sqlite://${{ github.workspace }}/state/flint.db"
-          export --days 30 --out ../web/public/data --rps 8 --max-decode 20000
+          export --days 30 --out ../web/public/data --rps 3 --max-decode 6000
           ${{ env.UI_ONLY == 'true' && '--no-index' || '' }}
 
       # Saved even when the export failed: writes are idempotent, so partial
