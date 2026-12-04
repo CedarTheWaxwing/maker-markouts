@@ -954,38 +954,41 @@ td.thin {
 
 /*
  * Wide screens: center the main column on the window and hang the maker list
- * in the left margin, so the heavy content sits in the middle. The title,
- * headline and footer line up with the main column. Below this width there is
- * no margin to hang the list in, and the two column layout above applies.
+ * in the left margin, so the heavy content sits in the middle. The page itself
+ * becomes the grid (the layout wrapper steps aside) so the list starts level
+ * with the title instead of below the masthead. Below this width there is no
+ * margin to hang the list in, and the two column layout above applies.
  */
 @media (min-width: 1640px) {
   .page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 1000px minmax(0, 1fr);
+    align-items: start;
     max-width: none;
     padding-left: 24px;
     padding-right: 24px;
   }
 
-  .masthead,
-  .coverage {
-    max-width: 1000px;
-    margin-left: auto;
-    margin-right: auto;
+  .page > *,
+  .layout > main {
+    grid-column: 2;
   }
 
   .layout {
-    grid-template-columns: minmax(0, 1fr) 1000px minmax(0, 1fr);
-    gap: 0;
-  }
-
-  .layout > .side {
-    grid-column: 1;
-    justify-self: end;
-    width: 248px;
-    margin-right: 40px;
+    display: contents;
   }
 
   .layout > main {
-    grid-column: 2;
+    margin-top: 36px;
+  }
+
+  /* Spans the masthead, error, main and footer rows. */
+  .layout > .side {
+    grid-column: 1;
+    grid-row: 1 / span 4;
+    justify-self: end;
+    width: 248px;
+    margin-right: 40px;
   }
 }
 
