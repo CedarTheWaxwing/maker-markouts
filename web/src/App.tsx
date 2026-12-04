@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, DATA_MODE, setDataWindow, type Coverage, type FillsResponse, type HorizonStat, type MakerReport, type MakerRow, type Meta } from './api'
 import { bps, count, dateRange, shortDate, timeAgo, fillTime, horizonLabel, MIN_FILLS, price, tone, usd } from './format'
 import { curveGap, findings } from './insights'
@@ -44,6 +44,25 @@ export default function App() {
   // Static mode waits for meta.json to say which windows exist before loading any data.
   const dataKey = DATA_MODE === 'static' ? range : 'api'
 
+  // First load: the masthead, maker view and footer each fill in from their own
+  // request, and each arrival would push everything below it down. Keep them
+  // invisible (but laid out) until all of them and the web fonts are in, then
+  // fade them in together. A slow network gets the page after REVEAL_CAP_MS anyway.
+  const [coverageDone, setCoverageDone] = useState(false)
+  const [mainDone, setMainDone] = useState(false)
+  const [headDone, setHeadDone] = useState(false)
+  const [fontsDone, setFontsDone] = useState(false)
+  const [timedOut, setTimedOut] = useState(false)
+  // Stable, so the views can list them as effect dependencies without refetching.
+  const markMainDone = useCallback(() => setMainDone(true), [])
+  const markHeadDone = useCallback(() => setHeadDone(true), [])
+  useEffect(() => {
+    // fonts.ready alone can resolve before any font has started loading, so ask for each by name.
+    Promise.allSettled(FONTS.map((f) => document.fonts.load(f))).then(() => setFontsDone(true))
+    const t = setTimeout(() => setTimedOut(true), REVEAL_CAP_MS)
+    return () => clearTimeout(t)
+  }, [])
+
   useEffect(() => {
     api
       .meta()
@@ -74,6 +93,7 @@ export default function App() {
       .coverage()
       .then(setCoverage)
       .catch(() => {})
+      .finally(() => setCoverageDone(true))
     api
       .health()
       .then((h) => setLiveAvailable(h.live))
@@ -94,15 +114,20 @@ export default function App() {
   const topMaker = makers?.find((m) => m.priced_fills > 0)?.maker_id ?? null
   const account = makers?.find((m) => m.maker_id === selected)?.account ?? null
 
+  const loaded =
+    error !== null ||
+    (makers !== null && coverageDone && (selected === null || mainDone) && (topMaker === null || headDone))
+  const revealed = timedOut || (loaded && fontsDone)
+
   return (
-    <div className="page">
+    <div className="page" data-loading={revealed ? undefined : true}>
       <header className="masthead">
         <div className="masthead-row">
           <h1>Flint maker markouts</h1>
           <ThemeToggle theme={theme} onChange={changeTheme} />
         </div>
         <Byline />
-        {topMaker !== null && <Headline id={topMaker} dataKey={dataKey ?? ''} onSelect={selectMaker} />}
+        {topMaker !== null && <Headline id={topMaker} dataKey={dataKey ?? ''} onSelect={selectMaker} onLoad={markHeadDone} />}
         {DATA_MODE === 'static' && meta && range && (
           <SnapshotBar meta={meta} range={range} onRange={changeRange} coverage={coverage} />
         )}
@@ -116,13 +141,21 @@ export default function App() {
 
       <div className="layout">
         <aside className="side">
-          <MakerList makers={makers} selected={selected} onSelect={selectMaker} />
-          <WalletLookup onSelect={selectMaker} />
+          <div className="side-main">
+            <MakerList makers={makers} selected={selected} onSelect={selectMaker} />
+            <WalletLookup onSelect={selectMaker} />
+          </div>
           {liveAvailable && <LiveFeed selected={selected} onSelect={selectMaker} />}
         </aside>
         <main>
           {selected !== null ? (
-            <MakerView id={selected} account={account} theme={theme} dataKey={dataKey ?? ''} />
+            <MakerView
+              id={selected}
+              account={account}
+              theme={theme}
+              dataKey={dataKey ?? ''}
+              onLoad={markMainDone}
+            />
           ) : (
             !error && <p className="empty">{makers && makers.length === 0 ? 'No fills in this window.' : 'Loading makers.'}</p>
           )}
@@ -134,6 +167,25 @@ export default function App() {
   )
 }
 
+// How many maker rows to draw before the list loads: the count from the last
+// load, so the sidebar has its final height from the first paint.
+const MAKER_COUNT_KEY = 'maker-count'
+
+/** Longest the first load stays hidden while waiting for data and fonts. */
+const REVEAL_CAP_MS = 2500
+
+/** The web fonts from index.html; text reflows when each one swaps in. */
+const FONTS = ['400 1em Geist', '600 1em Geist', '400 1em "Geist Mono"', '500 1em "Space Grotesk"']
+
+function storedMakerCount(): number {
+  try {
+    const n = Number(localStorage.getItem(MAKER_COUNT_KEY))
+    return Number.isInteger(n) && n > 0 && n <= 50 ? n : 5
+  } catch {
+    return 5
+  }
+}
+
 function MakerList({
   makers,
   selected,
@@ -143,11 +195,30 @@ function MakerList({
   selected: number | null
   onSelect: (id: number) => void
 }) {
+  useEffect(() => {
+    if (!makers?.length) return
+    try {
+      localStorage.setItem(MAKER_COUNT_KEY, String(makers.length))
+    } catch {
+      // Storage off: placeholders fall back to the default count.
+    }
+  }, [makers])
+
   return (
-    <nav className="makers" aria-label="Makers">
+    <nav className="makers" aria-label="Makers" aria-busy={makers === null}>
       <h2>Makers</h2>
       <p className="hint">Markout at {horizonLabel(HEADLINE_HORIZON)}</p>
       <ol>
+        {makers === null &&
+          Array.from({ length: storedMakerCount() }, (_, i) => (
+            <li key={i} className="placeholder" aria-hidden="true">
+              <span className="maker-row">
+                <span className="maker-id">&nbsp;</span>
+                <span className="maker-meta">&nbsp;</span>
+                <span className="maker-score">&nbsp;</span>
+              </span>
+            </li>
+          ))}
         {(makers ?? []).map((m) => {
           const i = m.horizons.indexOf(HEADLINE_HORIZON)
           const v = i >= 0 ? m.markouts[i] : null
@@ -168,16 +239,31 @@ function MakerList({
           )
         })}
       </ol>
-      {makers?.some((m) => m.priced_fills === 0) && (
-        <p className="hint makers-note">
-          Unpriced: no reference price yet for the pairs these makers trade, such as stablecoins and QQQX.
-        </p>
-      )}
+      {/* Always laid out, so the list doesn't shift when a window has no unpriced makers. */}
+      <p
+        className="hint makers-note"
+        style={makers?.some((m) => m.priced_fills === 0) ? undefined : { visibility: 'hidden' }}
+        aria-hidden={makers?.some((m) => m.priced_fills === 0) ? undefined : true}
+      >
+        Unpriced: no reference price yet for the pairs these makers trade, such as stablecoins and QQQX.
+      </p>
     </nav>
   )
 }
 
-function MakerView({ id, account, theme, dataKey }: { id: number; account: string | null; theme: Theme; dataKey: string }) {
+function MakerView({
+  id,
+  account,
+  theme,
+  dataKey,
+  onLoad,
+}: {
+  id: number
+  account: string | null
+  theme: Theme
+  dataKey: string
+  onLoad?: () => void
+}) {
   const [report, setReport] = useState<MakerReport | null>(null)
   const [fills, setFills] = useState<FillsResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -191,6 +277,7 @@ function MakerView({ id, account, theme, dataKey }: { id: number; account: strin
       .markouts(id)
       .then((r) => current && (setReport(r), setError(null)))
       .catch((e) => current && setError(String(e.message ?? e)))
+      .finally(() => current && onLoad?.())
     api
       .fills(id, 50)
       .then((f) => current && setFills(f))
@@ -198,7 +285,7 @@ function MakerView({ id, account, theme, dataKey }: { id: number; account: strin
     return () => {
       current = false
     }
-  }, [id, dataKey])
+  }, [id, dataKey, onLoad])
 
   if (error)
     return (
@@ -443,7 +530,17 @@ function Byline() {
 }
 
 /** One or two sentences on the top maker, built from its report. Silent when the data is thin. */
-function Headline({ id, dataKey, onSelect }: { id: number; dataKey: string; onSelect: (id: number) => void }) {
+function Headline({
+  id,
+  dataKey,
+  onSelect,
+  onLoad,
+}: {
+  id: number
+  dataKey: string
+  onSelect: (id: number) => void
+  onLoad?: () => void
+}) {
   const [lines, setLines] = useState<string[] | null>(null)
   useEffect(() => {
     let current = true
@@ -451,10 +548,11 @@ function Headline({ id, dataKey, onSelect }: { id: number; dataKey: string; onSe
       .markouts(id)
       .then((r) => current && setLines(findings(r)))
       .catch(() => current && setLines(null))
+      .finally(() => current && onLoad?.())
     return () => {
       current = false
     }
-  }, [id, dataKey])
+  }, [id, dataKey, onLoad])
   if (!lines || lines.length === 0) return null
   return (
     <p className="headline">

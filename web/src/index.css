@@ -150,6 +150,31 @@ a {
   background: var(--ink);
 }
 
+/*
+ * First load: the parts that fill in from data stay hidden until all of them
+ * are in (see App), then fade in together. An animation rather than a
+ * transition, so parts added in the same frame as the reveal fade in too.
+ */
+.page[data-loading] :is(.headline, .snapshot, main, .coverage) {
+  opacity: 0;
+}
+
+.page:not([data-loading]) :is(.headline, .snapshot, main, .coverage) {
+  animation: reveal 240ms ease-out;
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page:not([data-loading]) :is(.headline, .snapshot, main, .coverage) {
+    animation: none;
+  }
+}
+
 .layout {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
@@ -182,7 +207,8 @@ a {
   border-bottom: 1px solid var(--rule);
 }
 
-.makers button {
+.makers button,
+.makers .maker-row {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr);
   grid-template-rows: auto auto;
@@ -198,6 +224,18 @@ a {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+/* Loading rows: the same box as a maker row, with faint bars for the text. */
+.makers .placeholder .maker-meta,
+.makers .placeholder .maker-score {
+  width: 70%;
+  /* Bars drawn short of the line height, so a loading row is exactly as tall as a real one. */
+  background: linear-gradient(var(--sheet), var(--sheet)) center / 100% 70% no-repeat;
+}
+
+.makers .placeholder .maker-score {
+  width: 40%;
 }
 
 .makers button:hover {
@@ -484,7 +522,8 @@ tbody th {
     border-right: 1px solid var(--rule);
   }
 
-  .makers button {
+  .makers button,
+  .makers .maker-row {
     min-width: 170px;
   }
 
@@ -501,6 +540,13 @@ tbody th {
   min-width: 0;
   gap: 32px;
   align-content: start;
+}
+
+.side-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 32px;
 }
 
 .lookup label,
@@ -982,13 +1028,36 @@ td.thin {
     margin-top: 36px;
   }
 
-  /* Spans the masthead, error, main and footer rows. */
+  /*
+   * Spans the masthead, error, main and footer rows, and fills the window
+   * height (less the page's top and bottom padding) with the list centered in
+   * it, so it sits in the middle of the screen on load and while scrolling.
+   * When the list is taller than the window the outer rows shrink to nothing
+   * and the sidebar scrolls on its own.
+   */
   .layout > .side {
     grid-column: 1;
     grid-row: 1 / span 4;
     justify-self: end;
     width: 248px;
     margin-right: 40px;
+    top: 40px;
+    height: calc(100vh - 80px);
+    max-height: none;
+    /* Equal space above and below the list and wallet box; the live feed
+       hangs in the lower space, so new fills never move the list. */
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .layout > .side > .side-main {
+    grid-row: 2;
+  }
+
+  .layout > .side > .live {
+    grid-row: 3;
+    align-self: start;
+    margin-top: 32px;
   }
 }
 
