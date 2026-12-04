@@ -4,8 +4,7 @@
 //! Layout under the output folder:
 //!
 //! ```text
-//! meta.json                      generated_at, collecting_since, windows, pairs
-//! maker_accounts.json            wallet lookup data (admin, withdraw, quoting keys)
+//! meta.json                      generated_at, cutoff, delay_days, collecting_since, windows, pairs
 //! <window>/makers.json           same as GET /api/makers
 //! <window>/coverage.json         same as GET /api/coverage
 //! <window>/maker/<id>.json       { markouts, pnl, fills } for one maker
@@ -14,6 +13,11 @@
 //!
 //! `<window>` is `30d` (rolling, configurable) and `all`. Output is written to a
 //! temporary folder first and swapped in only when every file succeeded.
+//!
+//! Privacy: the snapshot is built from a trimmed copy of the database holding
+//! only fills older than [`SNAPSHOT_DELAY_DAYS`], with no maker wallet
+//! addresses, so neither recent activity nor maker identities can reach the
+//! published files. Makers appear by index only.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +28,9 @@ use serde_json::{json, Value};
 use crate::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
 use crate::report::{chart_data, coverage_json, maker_pnl, maker_report, maker_rows, recent_fills};
 use crate::store::Store;
+
+/// The published snapshot only holds fills older than this many days.
+pub const SNAPSHOT_DELAY_DAYS: i64 = 7;
 
 /// Largest file the export will write.
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -37,7 +44,8 @@ pub struct ExportOptions {
     /// Length of the rolling window in days.
     pub days: u32,
     pub out: PathBuf,
-    /// "Now" in unix seconds; the rolling window ends here.
+    /// "Now" in unix seconds. The snapshot holds fills before `now` minus
+    /// [`SNAPSHOT_DELAY_DAYS`], and the rolling window ends at that cutoff.
     pub now: i64,
 }
 
@@ -127,7 +135,21 @@ pub async fn write_snapshot(store: &Store, opts: &ExportOptions) -> Result<Expor
     }
     std::fs::create_dir_all(&tmp)?;
 
-    let result = write_all(store, opts, &tmp).await;
+    // Build from a trimmed copy, never from the live database. The copy goes in
+    // the system temp folder, not beside the output: that folder is the web
+    // app's public/ and a copy left there by a crash would ship with the site.
+    let db_copy = std::env::temp_dir().join(format!("flint-publish-{}.db", std::process::id()));
+    remove_db_files(&db_copy);
+    let result = async {
+        store.copy_to(&db_copy).await.context("copy database")?;
+        let published = Store::open_file(&db_copy).await?;
+        published.trim_for_publishing(cutoff(opts.now)).await.context("trim database")?;
+        let r = write_all(&published, opts, &tmp).await;
+        published.pool.close().await;
+        r
+    }
+    .await;
+    remove_db_files(&db_copy);
     let summary = match result {
         Ok(s) => s,
         Err(e) => {
@@ -157,11 +179,24 @@ pub async fn write_snapshot(store: &Store, opts: &ExportOptions) -> Result<Expor
     Ok(summary)
 }
 
+/// The newest fill time a snapshot built at `now` may contain (exclusive).
+pub fn cutoff(now: i64) -> i64 {
+    now - SNAPSHOT_DELAY_DAYS * 86_400
+}
+
+fn remove_db_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// `store` must already be trimmed to the cutoff (see `write_snapshot`).
 async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<ExportSummary> {
     let mut w = Writer { root: root.to_path_buf(), summary: ExportSummary::default() };
+    let end = cutoff(opts.now);
     let rolling_key = format!("{}d", opts.days);
     let windows = [
-        (rolling_key.clone(), if opts.days == 1 { "Last day".to_string() } else { format!("Last {} days", opts.days) }, Some(opts.now - opts.days as i64 * 86_400)),
+        (rolling_key.clone(), if opts.days == 1 { "Last day".to_string() } else { format!("Last {} days", opts.days) }, Some(end - opts.days as i64 * 86_400)),
         ("all".to_string(), "All history".to_string(), None),
     ];
 
@@ -198,19 +233,20 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
             key: key.clone(),
             label: label.clone(),
             start: *since,
-            end: opts.now,
+            end,
             fills,
             makers: makers.len(),
         });
     }
 
-    w.write("maker_accounts.json", &store.maker_accounts().await?)?;
     let pairs: Vec<String> = store.fills_by_pair(None).await?.into_iter().map(|(p, _, _)| p).collect();
     w.write(
         "meta.json",
         &json!({
             "generated_at": iso_utc(opts.now),
             "generated_at_unix": opts.now,
+            "cutoff": end,
+            "delay_days": SNAPSHOT_DELAY_DAYS,
             "collecting_since": store.earliest_fill_ts().await?,
             "latest_fill": store.latest_fill_ts().await?,
             "default_window": rolling_key,

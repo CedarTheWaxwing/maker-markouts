@@ -182,6 +182,8 @@ pub struct PairPnl {
     pub pair: String,
     pub base: String,
     /// Where the mark price came from: a reference source, or "last fill".
+    /// Internal only: open positions are not published.
+    #[serde(skip)]
     pub mark_source: String,
     pub fills: usize,
     pub pnl: crate::pnl::PnlReport,
@@ -342,10 +344,8 @@ pub async fn recent_fills(
 /// One row of the maker leaderboard (`/api/makers` and the static `makers.json`).
 #[derive(Debug, Clone, Serialize)]
 pub struct MakerRow {
+    /// Makers are published by index only: never add wallet addresses here.
     pub maker_id: i64,
-    /// Maker account and admin wallet, when the maker accounts have been fetched.
-    pub account: Option<String>,
-    pub admin: Option<String>,
     pub fills: usize,
     pub priced_fills: usize,
     pub notional: f64,
@@ -363,15 +363,11 @@ pub struct MakerRow {
 /// priced notional first (they have curves to show), then by total notional.
 pub async fn maker_rows(store: &Store, since: Option<i64>) -> Result<Vec<MakerRow>> {
     use crate::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
-    let accounts = store.maker_accounts().await?;
     let mut rows = Vec::new();
     for (maker_id, _, _) in store.maker_summary(since).await? {
         let r = maker_report(store, Some(maker_id), None, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, since).await?;
-        let acct = accounts.iter().find(|a| a.maker_id as i64 == maker_id);
         rows.push(MakerRow {
             maker_id,
-            account: acct.map(|a| a.account.clone()),
-            admin: acct.map(|a| a.admin.clone()),
             fills: r.fills,
             priced_fills: r.priced_fills,
             notional: r.notional,

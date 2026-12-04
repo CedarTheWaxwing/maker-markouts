@@ -1,6 +1,6 @@
 # Flint maker markouts
 
-Where the price went after each Flint Spot market maker's fills: a markout curve per maker, fills on a price chart, PnL and inventory, all decoded from public Solana data.
+Where the price went after each Flint Spot market maker's fills: a markout curve per maker, fills on a price chart, realized PnL, all decoded from public Solana data.
 
 **Live demo:** [maker-markouts.pages.dev](https://maker-markouts.pages.dev)
 
@@ -34,10 +34,10 @@ The first run builds the API and the page (a few minutes), then serves both at h
 
 ## What's on the page
 
-* Maker list with each maker's markout at 1 minute, plus lookup by wallet (admin, withdraw authority or quoting key)
+* Maker list with each maker's markout at 1 minute; makers are shown as "Maker N" only, never by wallet
 * Markout curve at 0, 1s, 5s, 30s, 1m and 5m: notional weighted, with the plain average for comparison
 * The same markouts split by fill size (under $10 to $1k and up); figures resting on fewer than 30 fills are greyed
-* Fills on the reference price, PnL and inventory per pair, and the latest fills with Solscan links
+* Fills on the reference price, realized PnL per pair, and the latest fills with Solscan transaction links
 * Coverage line stating how much was decoded and what is priced
 
 Priced pairs: ORCA, WSOL, WIF, BOME, RENDER and PUMP against USDC. Stablecoins, tokenized stocks and tokens without a Binance market are listed but not scored.
@@ -63,7 +63,7 @@ Flint public API             Solana RPC              Binance public data
 3. **Price.** Binance trades are bucketed per second; USDT markets are converted to USDC at the same second (USDT traded about 12 bps above USDC).
 4. **Serve.** The API computes markouts and PnL on request; the page draws them.
 
-Makers are numeric IDs on chain, not wallets; the lookup maps wallets to IDs through Flint's maker accounts.
+Makers are numeric IDs on chain, not wallets. The indexer stores each maker's account and keys for internal use, but the page and the exported files never include them.
 
 ## Markout
 
@@ -77,7 +77,7 @@ Positive means the price moved the maker's way. `m(t)` is the last Binance trade
 
 ## Hosted snapshot (static mode)
 
-The page can also run with no server: `flint-indexer export` updates the database incrementally (new pairs, new fill signatures, decoding, maker accounts, Binance prices), then writes the same JSON the API serves into `web/public/data`. The page built with `VITE_DATA_MODE=static` reads those files instead of calling the API. Live mode is off there, wallet lookup works from the exported maker accounts, and a line under the title says how fresh the data is.
+The page can also run with no server: `flint-indexer export` updates the database incrementally (new pairs, new fill signatures, decoding, maker accounts, Binance prices), then writes the same JSON the API serves into `web/public/data`. The page built with `VITE_DATA_MODE=static` reads those files instead of calling the API. Live mode is off there, and a line under the title says the data is delayed and how fresh it is.
 
 ```powershell
 cd indexer
@@ -86,7 +86,7 @@ cd ../web
 $env:VITE_DATA_MODE = "static"; npm run build    # dist/ is the whole site
 ```
 
-Output: `meta.json`, `maker_accounts.json`, then per window (`30d`, `all`): `makers.json`, `coverage.json`, `maker/<id>.json` (markouts, size buckets, PnL, inventory, recent fills) and `chart/<id>/<pair>.json`. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
+Output: `meta.json`, then per window (`30d`, `all`): `makers.json`, `coverage.json`, `maker/<id>.json` (markouts, size buckets, realized PnL, recent fills) and `chart/<id>/<pair>.json`. The snapshot is built from a trimmed copy of the database: only fills older than `SNAPSHOT_DELAY_DAYS` (7, in `indexer/src/export.rs`), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
 
 ### Daily refresh on GitHub Actions and Cloudflare Pages (free)
 
@@ -132,6 +132,6 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 * USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
 * The hosted snapshot is a partial sample until the decode queue clears (each daily run decodes up to 20,000 transactions, newest first); the page says how much is decoded.
 * PnL is price only: no rebates or fees outside Flint's match events, no transaction costs, no hedges on other venues.
-* PnL starts from zero inventory at a maker's first indexed fill, so it covers the fills shown, not a maker's whole book.
+* PnL is realized only, starting from a maker's first indexed fill, so it covers the fills shown, not a maker's whole book. Open positions are not published.
 
 Not affiliated with, endorsed by, or connected to Flint Labs.

@@ -20,20 +20,29 @@ pub struct PnlFill {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PnlPoint {
     pub ts: i64,
-    /// Base units held after this fill.
+    /// Base units held after this fill. Not published.
+    #[serde(skip)]
     pub inventory: f64,
     pub realized: f64,
-    /// Realized plus the position marked at this fill's price.
+    /// Realized plus the position marked at this fill's price. Not published.
+    #[serde(skip)]
     pub total: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+/// Only realized PnL and volumes are published: the open position (inventory,
+/// average cost, mark and unrealized PnL) is computed but never serialized.
 pub struct PnlReport {
+    #[serde(skip)]
     pub inventory: f64,
+    #[serde(skip)]
     pub avg_cost: Option<f64>,
     pub realized: f64,
+    #[serde(skip)]
     pub unrealized: Option<f64>,
+    #[serde(skip)]
     pub total: Option<f64>,
+    #[serde(skip)]
     pub mark: Option<f64>,
     pub bought_base: f64,
     pub sold_base: f64,

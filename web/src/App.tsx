@@ -9,7 +9,6 @@ import { PnlSection } from './PnlSection'
 import { PriceChart } from './PriceChart'
 import { ThemeToggle } from './ThemeToggle'
 import { applyTheme, readStoredTheme, type Theme } from './theme'
-import { WalletLookup } from './WalletLookup'
 
 const HEADLINE_HORIZON = 60
 
@@ -112,7 +111,6 @@ export default function App() {
 
   // The headline is about the maker with the most priced notional (first in the list).
   const topMaker = makers?.find((m) => m.priced_fills > 0)?.maker_id ?? null
-  const account = makers?.find((m) => m.maker_id === selected)?.account ?? null
 
   const loaded =
     error !== null ||
@@ -143,7 +141,6 @@ export default function App() {
         <aside className="side">
           <div className="side-main">
             <MakerList makers={makers} selected={selected} onSelect={selectMaker} />
-            <WalletLookup onSelect={selectMaker} />
           </div>
           {liveAvailable && <LiveFeed selected={selected} onSelect={selectMaker} />}
         </aside>
@@ -151,7 +148,6 @@ export default function App() {
           {selected !== null ? (
             <MakerView
               id={selected}
-              account={account}
               theme={theme}
               dataKey={dataKey ?? ''}
               onLoad={markMainDone}
@@ -253,13 +249,11 @@ function MakerList({
 
 function MakerView({
   id,
-  account,
   theme,
   dataKey,
   onLoad,
 }: {
   id: number
-  account: string | null
   theme: Theme
   dataKey: string
   onLoad?: () => void
@@ -307,11 +301,6 @@ function MakerView({
         <h2 className="maker-title" ref={titleRef}>
           Maker {report.maker_id}
         </h2>
-        {account && report.maker_id === id && (
-          <a className="maker-account" href={`https://solscan.io/account/${account}`} target="_blank" rel="noreferrer" title={account}>
-            {shortKey(account)}
-          </a>
-        )}
       </div>
       <p className="maker-summary">
         {count(report.fills)} fills worth {usd(report.notional)} on {report.pairs.length}{' '}
@@ -493,10 +482,6 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
       <p>Public Solana data, not affiliated with Flint.</p>
     </footer>
   )
-}
-
-function shortKey(k: string) {
-  return `${k.slice(0, 4)}…${k.slice(-4)}`
 }
 
 /** Who built it, from site.ts. Fields left empty are skipped. */
@@ -691,8 +676,9 @@ function SnapshotBar({
     <div className="snapshot">
       <div>
         <p>
-          {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}.{' '}
-          {meta.latest_fill !== null && `Latest fill ${timeAgo(meta.latest_fill)}, `}snapshot built{' '}
+          Data is delayed by {meta.delay_days} {meta.delay_days === 1 ? 'day' : 'days'}: it shows fills up to{' '}
+          {shortDate(meta.cutoff)}. {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}.{' '}
+          {meta.latest_fill !== null && `Latest fill ${shortDate(meta.latest_fill)}, `}snapshot built{' '}
           {timeAgo(meta.generated_at_unix)}, refreshed daily.
           {meta.collecting_since !== null && ` Collecting since ${shortDate(meta.collecting_since)}.`}
         </p>

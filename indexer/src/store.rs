@@ -59,13 +59,47 @@ pub struct Coverage {
 
 impl Store {
     pub async fn open(url: &str) -> Result<Self> {
-        let opts = SqliteConnectOptions::from_str(url)?
+        Self::open_with(SqliteConnectOptions::from_str(url)?).await
+    }
+
+    /// Open (or create) a database file by path.
+    pub async fn open_file(path: &std::path::Path) -> Result<Self> {
+        Self::open_with(SqliteConnectOptions::new().filename(path)).await
+    }
+
+    async fn open_with(opts: SqliteConnectOptions) -> Result<Self> {
+        let opts = opts
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(std::time::Duration::from_secs(30));
         let pool = SqlitePoolOptions::new().max_connections(4).connect_with(opts).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self { pool })
+    }
+
+    /// Write a consistent copy of the whole database to `path` (which must not exist).
+    pub async fn copy_to(&self, path: &std::path::Path) -> Result<()> {
+        sqlx::query("VACUUM INTO ?").bind(path.to_string_lossy().as_ref()).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Delete everything a published snapshot must not contain: every fill,
+    /// listing and swap at or after `cutoff` (unix seconds), prices from an hour
+    /// past it (fills just before the cutoff still need them for markouts), raw
+    /// transactions, and the maker accounts table with its wallet addresses.
+    /// Only for a throwaway copy made with `copy_to`.
+    pub async fn trim_for_publishing(&self, cutoff: i64) -> Result<()> {
+        let cutoff_us = cutoff * 1_000_000;
+        let mut tx = self.write_tx().await?;
+        sqlx::query("DELETE FROM fills WHERE block_time IS NULL OR block_time >= ?").bind(cutoff).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM fill_queue WHERE ts_us >= ?").bind(cutoff_us).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM api_fills WHERE ts_us >= ?").bind(cutoff_us).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM swaps WHERE signature NOT IN (SELECT signature FROM fills)").execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM prices WHERE ts >= ?").bind(cutoff + 3600).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM raw_txs").execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM makers").execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Start a write transaction that takes the write lock up front. A plain

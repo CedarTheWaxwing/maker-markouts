@@ -10,10 +10,8 @@ export type HorizonStat = {
 }
 
 export type MakerRow = {
+  /** Makers are published by index only, never by wallet address. */
   maker_id: number
-  /** Maker account, when the maker accounts have been fetched. */
-  account: string | null
-  admin: string | null
   fills: number
   priced_fills: number
   notional: number
@@ -95,20 +93,15 @@ export type Coverage = {
   pairs: { pair: string; fills: number; notional: number; source: string | null }[]
 }
 
-export type PnlPoint = { ts: number; inventory: number; realized: number; total: number }
+/** Realized PnL only: open positions (inventory, cost, mark) are not published. */
+export type PnlPoint = { ts: number; realized: number }
 
 export type PairPnl = {
   pair: string
   base: string
-  mark_source: string
   fills: number
   pnl: {
-    inventory: number
-    avg_cost: number | null
     realized: number
-    unrealized: number | null
-    total: number | null
-    mark: number | null
     bought_base: number
     sold_base: number
     series: PnlPoint[]
@@ -122,8 +115,6 @@ export type ChartData = {
   step_s: number
   fills: { ts: number; side: 1 | -1; price: number; notional: number }[]
 }
-
-export type Lookup = { wallet: string; makers: { maker_id: number; roles: string[] }[] }
 
 export type LiveFill = {
   signature: string
@@ -153,20 +144,16 @@ export type WindowMeta = { key: string; label: string; start: number | null; end
 export type Meta = {
   generated_at: string
   generated_at_unix: number
+  /** Unix seconds: the snapshot holds only fills before this. */
+  cutoff: number
+  /** How many days the snapshot trails the build (cutoff = build time minus this). */
+  delay_days: number
   collecting_since: number | null
   latest_fill: number | null
   default_window: string
   windows: WindowMeta[]
   pairs: string[]
   horizons: number[]
-}
-
-type MakerAccount = {
-  maker_id: number
-  account: string
-  admin: string
-  withdraw_authority: string
-  quoting_authorities: string[]
 }
 
 type MakerFile = { markouts: MakerReport; pnl: PairPnl[]; fills: FillsResponse }
@@ -193,24 +180,6 @@ function getStatic<T>(path: string): Promise<T> {
 const pairSlug = (pair: string) => pair.replace(/[^A-Za-z0-9.]/g, '_')
 const makerFile = (id: number) => getStatic<MakerFile>(`${windowKey}/maker/${id}.json`)
 
-/** Same matching as the API's /api/lookup, run in the browser against the exported maker accounts. */
-async function lookupStatic(wallet: string): Promise<Lookup> {
-  const w = wallet.trim()
-  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)) throw new Error("that isn't a Solana address")
-  const accounts = await getStatic<MakerAccount[]>('maker_accounts.json')
-  const makers = accounts
-    .map((m) => {
-      const roles: string[] = []
-      if (m.admin === w) roles.push('admin')
-      if (m.withdraw_authority === w) roles.push('withdraw authority')
-      if (m.quoting_authorities.includes(w)) roles.push('quoting key')
-      if (!roles.length && m.account === w) roles.push('maker account')
-      return { maker_id: m.maker_id, roles }
-    })
-    .filter((m) => m.roles.length > 0)
-  return { wallet: w, makers }
-}
-
 const liveApi = {
   makers: () => get<MakerRow[]>('/api/makers'),
   markouts: (id: number) => get<MakerReport>(`/api/makers/${id}/markouts`),
@@ -219,7 +188,6 @@ const liveApi = {
   health: () => get<{ ok: boolean; live: boolean }>('/api/health'),
   pnl: (id: number) => get<PairPnl[]>(`/api/makers/${id}/pnl`),
   chart: (id: number, pair: string) => get<ChartData>(`/api/makers/${id}/chart?pair=${encodeURIComponent(pair)}`),
-  lookup: (wallet: string) => get<Lookup>(`/api/lookup/${encodeURIComponent(wallet)}`),
   meta: async (): Promise<Meta | null> => null,
 }
 
@@ -232,7 +200,6 @@ const staticApi: typeof liveApi = {
   health: async () => ({ ok: true, live: false }),
   pnl: (id) => makerFile(id).then((f) => f.pnl),
   chart: (id, pair) => getStatic<ChartData>(`${windowKey}/chart/${id}/${pairSlug(pair)}.json`),
-  lookup: lookupStatic,
   meta: () => getStatic<Meta>('meta.json'),
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BaselineSeries, type UTCTimestamp } from 'lightweight-charts'
 import { api, type PairPnl } from './api'
 import { baseOptions, createChart, fitWhenSized, readColors, withAlpha } from './charts'
-import { count, price, tone } from './format'
+import { count, tone } from './format'
 import { Select } from './Select'
 
 function money(v: number | null): string {
@@ -48,24 +48,8 @@ function PnlChart({ row, theme }: { row: PairPnl; theme: string }) {
       priceLineVisible: false,
     }
     chart
-      .addSeries(BaselineSeries, { ...baseline, title: 'PnL (USDC)' }, 0)
-      .setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: p.total })))
-    chart
-      .addSeries(
-        BaselineSeries,
-        {
-          ...baseline,
-          topLineColor: c.ink,
-          bottomLineColor: c.ink,
-          topFillColor1: withAlpha(c.ink, 0.12),
-          bottomFillColor2: withAlpha(c.ink, 0.12),
-          lineWidth: 1,
-          title: `inventory (${row.base})`,
-        },
-        1,
-      )
-      .setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: p.inventory })))
-    chart.panes()[1]?.setHeight(110)
+      .addSeries(BaselineSeries, { ...baseline, title: 'Realized PnL (USDC)' })
+      .setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: p.realized })))
     const cancelFit = fitWhenSized(chart)
     return () => {
       cancelFit()
@@ -77,7 +61,7 @@ function PnlChart({ row, theme }: { row: PairPnl; theme: string }) {
       className="chart-box"
       ref={box}
       role="img"
-      aria-label={`PnL and inventory over time for ${row.pair}. Final PnL ${money(row.pnl.total)}, inventory ${qty(row.pnl.inventory)} ${row.base}.`}
+      aria-label={`Realized PnL over time for ${row.pair}. Final realized PnL ${money(row.pnl.realized)}.`}
     />
   )
 }
@@ -110,7 +94,7 @@ export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; them
   return (
     <section className="block">
       <div className="block-head">
-        <h3>PnL and inventory</h3>
+        <h3>Realized PnL</h3>
         {rows.length > 1 && selected && (
           <Select label="Chart" value={selected.pair} options={rows.map((r) => r.pair)} onChange={setPair} />
         )}
@@ -123,12 +107,8 @@ export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; them
               <th scope="col" className="num">Fills</th>
               <th scope="col" className="num">Bought</th>
               <th scope="col" className="num">Sold</th>
-              <th scope="col" className="num">Inventory</th>
-              <th scope="col" className="num">Avg cost</th>
               <th scope="col" className="num">Realized</th>
-              <th scope="col" className="num">Unrealized</th>
               <th scope="col" className="num">Total</th>
-              <th scope="col" className="num">Mark</th>
             </tr>
           </thead>
           <tbody>
@@ -138,14 +118,9 @@ export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; them
                 <td className="num">{count(r.fills)}</td>
                 <td className="num">{qty(r.pnl.bought_base)}</td>
                 <td className="num">{qty(r.pnl.sold_base)}</td>
-                <td className="num">{qty(r.pnl.inventory)}</td>
-                <td className="num">{r.pnl.avg_cost === null ? 'flat' : price(r.pnl.avg_cost)}</td>
                 <td className={`num ${tone(r.pnl.realized)}`}>{money(r.pnl.realized)}</td>
-                <td className={`num ${tone(r.pnl.unrealized)}`}>{money(r.pnl.unrealized)}</td>
-                <td className={`num strong ${tone(r.pnl.total)}`}>{money(r.pnl.total)}</td>
-                <td className="num source" title={r.mark_source.replace('binance:', 'Binance ')}>
-                  {r.pnl.mark === null ? 'n/a' : price(r.pnl.mark)}
-                </td>
+                {/* Total is realized only: open positions are not published. */}
+                <td className={`num strong ${tone(r.pnl.realized)}`}>{money(r.pnl.realized)}</td>
               </tr>
             ))}
           </tbody>
@@ -153,8 +128,8 @@ export function PnlSection({ maker, theme, dataKey = '' }: { maker: number; them
       </div>
       {selected && <PnlChart key={selected.pair} row={selected} theme={theme} />}
       <p className="note">
-        Inventory starts at zero at the first indexed fill. Average cost; open positions marked at the latest reference
-        price, or the last fill.
+        Realized PnL only, on average cost, counting from the first indexed fill. Open positions are not shown or
+        valued, so Total equals Realized.
       </p>
     </section>
   )

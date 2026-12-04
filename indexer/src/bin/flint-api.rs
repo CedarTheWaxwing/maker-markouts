@@ -7,7 +7,6 @@
 //! * `GET /api/makers/{id}/fills?limit=100&pair=ORCA/USDC`
 //! * `GET /api/makers/{id}/pnl`
 //! * `GET /api/makers/{id}/chart?pair=ORCA/USDC`
-//! * `GET /api/lookup/{wallet}` (which makers a wallet controls)
 //! * `GET /api/coverage`
 //! * `GET /api/live` (server sent events; only when started with `LIVE=1`)
 //!
@@ -24,7 +23,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use flint_indexer::live::LiveFill;
-use flint_indexer::makers::roles_of;
 use flint_indexer::markouts::{DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
 use flint_indexer::report::{chart_data, coverage_json, maker_pnl, maker_report, maker_rows, recent_fills};
 use flint_indexer::rpc::{Rpc, PUBLIC_MAINNET_RPC};
@@ -178,28 +176,6 @@ async fn maker_chart(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Q
     s.cached(format!("chart:{id}:{pair}"), || async move { chart_data(&store, id, &pair, 3000, None).await }).await
 }
 
-async fn lookup(State(s): State<AppState>, Path(wallet): Path<String>) -> ApiResult {
-    let wallet = wallet.trim().to_string();
-    let valid = (32..=44).contains(&wallet.len()) && bs58::decode(&wallet).into_vec().map(|b| b.len() == 32).unwrap_or(false);
-    if !valid {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "that isn't a Solana address".into()));
-    }
-    let matches: Vec<Value> = s
-        .store
-        .maker_accounts()
-        .await?
-        .iter()
-        .filter_map(|m| {
-            let roles = roles_of(m, &wallet);
-            (!roles.is_empty() || m.account == wallet).then(|| {
-                let roles = if roles.is_empty() { vec!["maker account"] } else { roles };
-                json!({ "maker_id": m.maker_id, "roles": roles })
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "wallet": wallet, "makers": matches })))
-}
-
 async fn live_route(State(s): State<AppState>) -> Result<Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
     let Some(tx) = s.live.clone() else {
         return Err(ApiError(StatusCode::NOT_FOUND, "live mode is off on this server".into()));
@@ -250,7 +226,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/makers/{id}/fills", get(maker_fills))
         .route("/api/makers/{id}/pnl", get(maker_pnl_route))
         .route("/api/makers/{id}/chart", get(maker_chart))
-        .route("/api/lookup/{wallet}", get(lookup))
         .route("/api/live", get(live_route))
         .route("/api/coverage", get(coverage))
         .with_state(state);
