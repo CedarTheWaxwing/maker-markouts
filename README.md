@@ -122,7 +122,8 @@ Costs: standard Actions runners are free for public repos (a private repo's free
 
 ```powershell
 cd indexer
-cargo test                                  # 69 tests: decoder, prices, markouts, anonymity guard, delays, decode order, cap and daily budget, idempotent storage
+cargo test                                  # 73 tests: decoder, prices, markouts, anonymity guard, delays, decode order, cap and daily budget, headline rules, idempotent storage
+cd ../web; npm test; cd ../indexer          # number, money and freshness formatting (node --test, no extra installs)
 cargo run -- backfill --pair ORCA/USDC      # list and decode fills into indexer/data/flint.db
 cargo run -- prices --pair ORCA/USDC        # fetch Binance prices around those fills
 cargo run -- markouts                       # print venue wide markouts in the terminal

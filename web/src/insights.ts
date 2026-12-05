@@ -8,7 +8,7 @@
 /** The later of the two horizons quoted in the headline and the All makers summary. */
 export const HEADLINE_HORIZON = 300
 
-import type { HorizonStat, SizeReport, VenueReport } from './api'
+import type { HorizonStat, VenueReport } from './api'
 import { bps, horizonLabel, MIN_FILLS } from './format'
 
 /** Horizon used to compare fill sizes. */
@@ -35,9 +35,9 @@ function dollars(v: number): string {
   return v >= 1000 ? `$${v / 1000}k` : `$${v}`
 }
 
-/** "under $10" -> "fills under $10"; "$1k and up" -> "fills of $1k and up". */
-function sizePhrase(b: SizeReport): string {
-  return b.label.toLowerCase().startsWith('under') ? `fills under ${b.label.slice(6)}` : `fills of ${b.label}`
+/** "Under $10" -> "fills under $10"; "$1k and up" -> "fills of $1k and up". */
+function sizePhrase(label: string): string {
+  return label.toLowerCase().startsWith('under') ? `fills under ${label.slice(6)}` : `fills of ${label}`
 }
 
 /** What the largest fills did between the fill and SIZE_HORIZON, when that bucket is shown and solid. */
@@ -70,30 +70,34 @@ function overallSentence(r: VenueReport): string | null {
   return `${head}${big ? `; ${big}` : ''}.`
 }
 
-/** Smallest against largest shown size bucket, when both have enough fills. */
+/**
+ * Smallest against largest shown size bucket at 5m, from the indexer's `size_story` (the same
+ * comparison the curve note uses). Only when they are at least 2 bps apart; the numbers only.
+ */
 function sizeSentence(r: VenueReport): string | null {
-  const ok = r.by_size.filter((b) => solid(at(b.stats, SIZE_HORIZON)))
-  if (ok.length < 2) return null
-  const small = ok[0]
-  const large = ok[ok.length - 1]
-  const s = at(small.stats, SIZE_HORIZON)!.bps!
-  const l = at(large.stats, SIZE_HORIZON)!.bps!
-  if (Math.abs(s - l) < MIN_GAP) return null
+  const story = r.size_story
+  if (!story || story.verdict === 'neutral') return null
   const when = `by ${horizonLabel(SIZE_HORIZON)}`
-  return l < s
-    ? `${capitalize(sizePhrase(large))} are at ${bps(l)} bps ${when}, against ${bps(s)} for ${sizePhrase(small)}.`
-    : `${capitalize(sizePhrase(large))} hold up better: ${bps(l)} bps ${when}, against ${bps(s)} for ${sizePhrase(small)}.`
+  return `${capitalize(sizePhrase(story.largest))} are at ${bps(story.largest_bps)} bps ${when}, against ${bps(story.smallest_bps)} for ${sizePhrase(story.smallest)}.`
+}
+
+function nameList(pairs: string[]): string {
+  const names = pairs.map((p) => p.split('/')[0])
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
 /**
- * Pairs that lose at every horizon. The indexer picks them (indexer/src/report.rs `underwater`):
- * only pairs with 3+ makers and 30+ fills, so a 2 maker pair is never named.
+ * Pairs at least 1.0 bps below (or above) zero at every horizon. The indexer picks them
+ * (indexer/src/report.rs `callouts`): only pairs with 3+ makers and 30+ fills, so a 2 maker pair, a
+ * thin pair or a pair sitting at 0.0 is never named.
  */
 function pairSentence(r: VenueReport): string | null {
-  const under = r.underwater.map((p) => p.split('/')[0])
-  if (under.length === 0) return null
-  const names = under.length === 1 ? under[0] : `${under.slice(0, -1).join(', ')} and ${under[under.length - 1]}`
-  return `${names} ${under.length === 1 ? 'is' : 'are'} underwater at every horizon.`
+  const parts: string[] = []
+  if (r.underwater.length > 0)
+    parts.push(`${nameList(r.underwater)} ${r.underwater.length === 1 ? 'is' : 'are'} underwater at every horizon.`)
+  if (r.winning.length > 0)
+    parts.push(`${nameList(r.winning)} ${r.winning.length === 1 ? 'keeps' : 'keep'} at least 1.0 bps at every horizon.`)
+  return parts.length > 0 ? parts.join(' ') : null
 }
 
 /** The headline for the venue: up to three sentences, possibly none. */
@@ -105,18 +109,23 @@ export function findings(r: VenueReport): string[] {
 }
 
 /**
- * Why the two curve lines differ. The solid line weights each fill by its
- * notional, the dashed one counts every fill once, so a solid line below the
- * dashed one means the larger fills did worse.
+ * The note under the curve, at HEADLINE_HORIZON. The solid line weights each fill by its notional,
+ * the dashed one counts every fill once. A reading of why they differ is given only when the size
+ * buckets back it (indexer/src/report.rs `size_story`: the largest shown bucket at least 2 bps below,
+ * or above, the smallest at 5m) and the two lines point the same way. Otherwise the numbers alone,
+ * or nothing when the lines are within MIN_GAP of each other.
  */
 export function curveGap(r: VenueReport): string | null {
-  const last = [...r.overall].reverse().find((s) => solid(s) && s.mean_bps !== null)
-  if (!last || last.mean_bps === null) return null
-  const w = last.bps!
-  const m = last.mean_bps
+  const at5m = at(r.overall, HEADLINE_HORIZON)
+  if (!solid(at5m) || at5m.mean_bps === null) return null
+  const w = at5m.bps
+  const m = at5m.mean_bps
   if (Math.abs(m - w) < MIN_GAP) return null
-  const when = horizonLabel(last.horizon_s)
-  return m > w
-    ? `At ${when} the average fill is at ${bps(m)} bps but the notional weighted line is at ${bps(w)}: small fills keep their edge and larger fills give it back, which fits larger takers being better informed.`
-    : `At ${when} the notional weighted line (${bps(w)} bps) sits above the average fill (${bps(m)}): larger fills did better than small ones here.`
+  const when = horizonLabel(HEADLINE_HORIZON)
+  const verdict = r.size_story?.verdict
+  if (verdict === 'larger_worse' && m > w)
+    return `At ${when} the average fill is at ${bps(m)} bps but the notional weighted line is at ${bps(w)}: small fills keep their edge and larger fills give it back, which fits larger takers being better informed.`
+  if (verdict === 'larger_better' && w > m)
+    return `At ${when} the notional weighted line (${bps(w)} bps) sits above the average fill (${bps(m)}): larger fills did better than small ones here.`
+  return `At ${when} the average fill is at ${bps(m)} bps and the notional weighted line at ${bps(w)} bps.`
 }

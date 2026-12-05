@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, DATA_MODE, setDataWindow, type Coverage, type HorizonStat, type Meta, type Overview, type StablecoinPair, type VenueReport } from './api'
-import { bps, count, dateRange, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
+import { bps, count, dateRange, freshness, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
 import { curveGap, findings, HEADLINE_HORIZON } from './insights'
 import { AUTHOR } from './site'
 import { LiveFeed } from './LiveFeed'
@@ -31,13 +31,18 @@ function throughLine(venue: number | null, pair: number | null): string | null {
 function WindowLine({ coverage, overview }: { coverage: Coverage | null; overview: Overview | null }) {
   const w = coverage?.window
   const through = overview ? throughLine(overview.markouts.venue_through, overview.markouts.pair_through) : null
-  if (!w && !through) return null
+  const fresh = freshness(coverage?.newest_decoded ?? null, coverage?.decoding_behind ?? false)
+  if (!w && !through && !fresh.line) return null
+  const parts = [
+    w && `Window: ${dateRange(w.start, w.end)} (UTC). Collection, decoding and every figure below start on the same date.`,
+    through,
+    fresh.line,
+  ].filter(Boolean)
   return (
-    <p className="window-line">
-      {w && `Window: ${dateRange(w.start, w.end)} (UTC). Collection, decoding and every figure below start on the same date.`}
-      {w && through && ' '}
-      {through}
-    </p>
+    <>
+      <p className="window-line">{parts.join(' ')}</p>
+      {fresh.note && <p className="window-line behind">{fresh.note}</p>}
+    </>
   )
 }
 
@@ -500,7 +505,7 @@ function StablecoinSection({ report }: { report: VenueReport }) {
                 <td className="num">{count(p.makers)}</td>
                 <td className="num">{count(p.fills)}</td>
                 <td className="num">{usd(p.notional)}</td>
-                <td className="num">{bps(p.spread_to_one_bps, 2)}</td>
+                <td className="num">{bps(p.spread_to_one_bps)}</td>
                 {delayed && <td className="time">{p.through === null ? '' : throughTime(p.through)}</td>}
               </tr>
             ))}

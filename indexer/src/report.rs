@@ -140,9 +140,17 @@ pub struct VenueReport {
     /// Size buckets left out of `by_size` for having 1 to 29 fills.
     pub size_buckets_hidden: usize,
     /// Pairs the headline names as losing: nameable (3+ makers, 30+ fills)
-    /// and below zero at every horizon, each horizon resting on 30+ fills.
-    /// Empty when no pair qualifies, and the headline then names no pair.
+    /// and at least [`CALLOUT_MIN_BPS`] below zero at every horizon, each
+    /// horizon resting on 30+ fills. Empty when no pair qualifies, and the
+    /// headline then names no pair.
     pub underwater: Vec<String>,
+    /// The same rule the other way: at least [`CALLOUT_MIN_BPS`] above zero at every horizon.
+    pub winning: Vec<String>,
+    /// Smallest against largest shown size bucket at [`STORY_HORIZON_S`].
+    /// The page's line about larger takers being better informed (or not)
+    /// is written only from this. `None` when either bucket lacks
+    /// [`MIN_FILLS`] fills at that horizon.
+    pub size_story: Option<SizeStory>,
     /// Unix seconds the venue wide figures run up to (exclusive). `None` without delays.
     pub venue_through: Option<i64>,
     /// Unix seconds fills on pairs with fewer than 3 makers run up to (exclusive). `None` without delays.
@@ -376,8 +384,10 @@ pub async fn venue_report(
     // Score every priced fill: the headline and size buckets pool them all. Only the pair rows skip thin pairs.
     let s = summarize(store, p.priced, horizons, max_age_s, delays, &slow).await?;
     let pairs: Vec<PairReport> = s.pairs.into_iter().filter(|r| !p.thin.contains(&r.pair)).collect();
-    let underwater = underwater(&pairs);
+    let underwater = callouts(&pairs, Callout::Under);
+    let winning = callouts(&pairs, Callout::Over);
     let (by_size, size_buckets_hidden) = shown_buckets(s.by_size);
+    let size_story = size_story(&by_size);
     Ok(VenueReport {
         horizons: horizons.to_vec(),
         max_age_s,
@@ -395,20 +405,84 @@ pub async fn venue_report(
         by_size,
         size_buckets_hidden,
         underwater,
+        winning,
+        size_story,
         venue_through: delays.map(|d| d.venue_cutoff),
         pair_through: delays.map(|d| d.pair_cutoff),
     })
 }
 
-/// Pairs the headline may call underwater: nameable, and below zero at every
-/// horizon with at least [`MIN_FILLS`] fills behind each.
-pub fn underwater(pairs: &[PairReport]) -> Vec<String> {
+/// How far from zero (bps) every horizon must be before the headline calls a
+/// pair underwater or winning. Anything closer rounds to about nothing.
+pub const CALLOUT_MIN_BPS: f64 = 1.0;
+
+/// Which way a headline pair callout goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callout {
+    Under,
+    Over,
+}
+
+/// Pairs the headline may name: nameable (3+ makers, 30+ fills), and at
+/// least [`CALLOUT_MIN_BPS`] below (or above) zero at every horizon, with at
+/// least [`MIN_FILLS`] fills behind each.
+pub fn callouts(pairs: &[PairReport], way: Callout) -> Vec<String> {
+    let clears = |b: f64| match way {
+        Callout::Under => b <= -CALLOUT_MIN_BPS,
+        Callout::Over => b >= CALLOUT_MIN_BPS,
+    };
     pairs
         .iter()
         .filter(|p| p.nameable)
-        .filter(|p| !p.stats.is_empty() && p.stats.iter().all(|s| s.fills >= MIN_FILLS && s.bps.is_some_and(|b| b < 0.0)))
+        .filter(|p| !p.stats.is_empty() && p.stats.iter().all(|s| s.fills >= MIN_FILLS && s.bps.is_some_and(clears)))
         .map(|p| p.pair.clone())
         .collect()
+}
+
+/// Horizon the size comparison is read at (5m, the headline's later horizon).
+pub const STORY_HORIZON_S: i64 = 300;
+/// Smallest gap (bps) between the size buckets worth a sentence.
+pub const STORY_MIN_GAP_BPS: f64 = 2.0;
+
+/// What the size buckets say about larger takers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SizeVerdict {
+    /// The largest bucket is at least 2 bps below the smallest: larger fills give their edge back.
+    LargerWorse,
+    /// The largest bucket is at least 2 bps above the smallest.
+    LargerBetter,
+    /// Within 2 bps of each other: no story.
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SizeStory {
+    pub verdict: SizeVerdict,
+    pub smallest: String,
+    pub largest: String,
+    pub smallest_bps: f64,
+    pub largest_bps: f64,
+}
+
+/// Compare the smallest and largest shown size buckets at [`STORY_HORIZON_S`].
+pub fn size_story(shown: &[SizeReport]) -> Option<SizeStory> {
+    if shown.len() < 2 {
+        return None;
+    }
+    let at = |b: &SizeReport| {
+        b.stats.iter().find(|s| s.horizon_s == STORY_HORIZON_S).filter(|s| s.fills >= MIN_FILLS).and_then(|s| s.bps)
+    };
+    let (small, large) = (shown.first()?, shown.last()?);
+    let (s, l) = (at(small)?, at(large)?);
+    let verdict = if l <= s - STORY_MIN_GAP_BPS {
+        SizeVerdict::LargerWorse
+    } else if l >= s + STORY_MIN_GAP_BPS {
+        SizeVerdict::LargerBetter
+    } else {
+        SizeVerdict::Neutral
+    };
+    Some(SizeStory { verdict, smallest: small.label.clone(), largest: large.label.clone(), smallest_bps: s, largest_bps: l })
 }
 
 /// Size buckets with at least [`MIN_FILLS`] fills, and how many with 1 to 29 fills were left out.
@@ -495,6 +569,10 @@ pub async fn coverage_json(store: &Store, since: Option<i64>, delays: Option<Del
     let (rows, _) = apply_delays(store.fills_for(None, None, since).await?, delays);
     c.fills = rows.len() as i64;
     let window = data_window(&c, rows.first().map(|f| f.block_time), rows.last().map(|f| f.block_time), delays);
+    let newest_decoded = store.newest_decoded(delays.map(|d| d.venue_cutoff)).await?;
+    // Against the venue cutoff in the snapshot; against the newest listed swap in the local API.
+    let reference = delays.map(|d| d.venue_cutoff).or(c.newest_us.map(|us| us.div_euclid(1_000_000)));
+    let decoding_behind = decoding_behind(newest_decoded, reference);
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     for f in rows {
         *counts.entry(f.pair).or_default() += 1;
@@ -508,7 +586,27 @@ pub async fn coverage_json(store: &Store, since: Option<i64>, delays: Option<Del
             serde_json::json!({ "pair": pair, "fills": fills, "source": source })
         })
         .collect();
-    Ok(serde_json::json!({ "indexing": c, "pairs": pairs, "window": window }))
+    Ok(serde_json::json!({
+        "indexing": c,
+        "pairs": pairs,
+        "window": window,
+        "newest_decoded": newest_decoded,
+        "decoding_behind": decoding_behind,
+    }))
+}
+
+/// The page says decoding is behind when the newest decoded swap is more than
+/// this many seconds older than the venue cutoff.
+pub const DECODE_BEHIND_S: i64 = 2 * 3600;
+
+/// True when the newest decoded swap is more than [`DECODE_BEHIND_S`] older
+/// than `reference` (the venue cutoff), or nothing is decoded yet.
+pub fn decoding_behind(newest_decoded: Option<i64>, reference: Option<i64>) -> bool {
+    match (newest_decoded, reference) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(n), Some(r)) => r - n > DECODE_BEHIND_S,
+    }
 }
 
 /// The window's single date range, unix seconds.
@@ -580,6 +678,73 @@ mod tests {
         let hidden = p.hidden();
         assert_eq!((hidden[0].pair.as_str(), hidden[0].fills), ("ORCA/USDC", 2));
         assert_eq!((p.unpriced[0].pair.as_str(), p.unpriced[0].fills), ("SKR/USDC", 1));
+    }
+
+    fn stat(horizon_s: i64, bps: f64, fills: usize) -> HorizonStat {
+        HorizonStat { horizon_s, bps: Some(bps), mean_bps: Some(bps), fills, notional: 1.0, skipped: 0 }
+    }
+
+    fn pair_at(pair: &str, makers: usize, fills: usize, bps: &[f64]) -> PairReport {
+        PairReport {
+            pair: pair.into(),
+            source: "binance:X".into(),
+            makers,
+            fills,
+            notional: 1.0,
+            stats: bps.iter().enumerate().map(|(i, b)| stat(i as i64, *b, fills)).collect(),
+            nameable: crate::guard::may_name(makers, fills),
+            through: None,
+            pair_delay: false,
+        }
+    }
+
+    #[test]
+    fn a_pair_is_called_out_only_when_every_horizon_is_a_full_bp_from_zero() {
+        let pairs = vec![
+            // USDT on the live page: -0.0 everywhere. Never named.
+            pair_at("USDT/USDC", 3, 14_000, &[-0.04, -0.03, -0.04, -0.02, -0.01, -0.04]),
+            // Under water at most horizons but 0.9 bps at one: not named.
+            pair_at("ORCA/USDC", 3, 400, &[-3.0, -2.0, -0.9, -4.0, -5.0, -6.0]),
+            // Exactly 1.0 bps under at the closest horizon: named.
+            pair_at("WIF/USDC", 3, 400, &[-1.0, -2.0, -3.0, -4.0, -5.0, -6.0]),
+            // Above water by at least 1 bps everywhere: named as winning.
+            pair_at("BOME/USDC", 4, 300, &[1.2, 1.0, 3.0, 2.0, 1.5, 4.0]),
+            // Far under water, but 2 makers: never named.
+            pair_at("WSOL/USDC", 2, 63, &[-9.0, -9.0, -9.0, -9.0, -9.0, -9.0]),
+            // 3 makers, 29 fills: never named.
+            pair_at("RENDER/USDC", 3, 29, &[-9.0, -9.0, -9.0, -9.0, -9.0, -9.0]),
+        ];
+        assert_eq!(callouts(&pairs, Callout::Under), vec!["WIF/USDC".to_string()]);
+        assert_eq!(callouts(&pairs, Callout::Over), vec!["BOME/USDC".to_string()]);
+    }
+
+    fn bucket(label: &str, bps_5m: f64, fills: usize) -> SizeReport {
+        SizeReport { label: label.into(), min_usd: 0.0, max_usd: None, fills, notional: 1.0, stats: vec![stat(0, 5.0, fills), stat(300, bps_5m, fills)] }
+    }
+
+    #[test]
+    fn the_larger_takers_story_needs_a_two_bp_gap_at_five_minutes() {
+        let verdict = |small: f64, large: f64| {
+            size_story(&[bucket("Under $10", small, 100), bucket("$10 to $100", 0.0, 100), bucket("$1k and up", large, 40)]).map(|s| s.verdict)
+        };
+        assert_eq!(verdict(4.0, 2.0), Some(SizeVerdict::LargerWorse));
+        assert_eq!(verdict(4.0, 2.1), Some(SizeVerdict::Neutral));
+        assert_eq!(verdict(4.0, 6.0), Some(SizeVerdict::LargerBetter));
+        assert_eq!(verdict(-1.0, -1.5), Some(SizeVerdict::Neutral));
+        // The largest shown bucket is short of 30 fills at 5m: no story at all.
+        let thin = vec![bucket("Under $10", 4.0, 100), bucket("$1k and up", -8.0, 29)];
+        assert_eq!(size_story(&thin), None);
+        // One shown bucket: nothing to compare.
+        assert_eq!(size_story(&[bucket("Under $10", 4.0, 100)]), None);
+    }
+
+    #[test]
+    fn decoding_is_behind_past_two_hours_before_the_cutoff() {
+        let cutoff = Some(100_000);
+        assert!(!decoding_behind(Some(100_000 - 7_200), cutoff));
+        assert!(decoding_behind(Some(100_000 - 7_201), cutoff));
+        assert!(decoding_behind(None, cutoff));
+        assert!(!decoding_behind(None, None));
     }
 
     #[test]

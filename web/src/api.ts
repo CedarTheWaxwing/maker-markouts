@@ -81,12 +81,25 @@ export type VenueReport = {
   by_size: SizeReport[]
   /** Buckets with 1 to 29 fills, left out of `by_size`. */
   size_buckets_hidden: number
-  /** Pairs the headline names as under water. Only nameable pairs; often empty. */
+  /** Pairs the headline names as under water: 3+ makers, 30+ fills, every horizon at least 1.0 bps below zero. Often empty. */
   underwater: string[]
+  /** Same rule above zero. */
+  winning: string[]
+  /** Smallest against largest shown size bucket at 5m; the only source for the larger takers line. */
+  size_story: SizeStory | null
   /** Unix seconds the venue wide figures run up to. Null in the local API. */
   venue_through: number | null
   /** Unix seconds fills on pairs with fewer than 3 makers run up to. Null in the local API. */
   pair_through: number | null
+}
+
+export type SizeStory = {
+  /** larger_worse: largest bucket 2+ bps below the smallest. larger_better: 2+ above. neutral: within 2. */
+  verdict: 'larger_worse' | 'larger_better' | 'neutral'
+  smallest: string
+  largest: string
+  smallest_bps: number
+  largest_bps: number
 }
 
 export type FillView = {
@@ -128,6 +141,10 @@ export type Coverage = {
   pairs: { pair: string; fills: number; source: string | null }[]
   /** The one date range for collection, decode coverage and priced figures. Unix seconds. */
   window: { start: number; end: number } | null
+  /** Unix seconds of the newest decoded swap (before the venue cutoff in the snapshot). */
+  newest_decoded: number | null
+  /** True when that is more than 2 hours older than the venue cutoff. */
+  decoding_behind: boolean
 }
 
 export type LiveFill = {

@@ -5,10 +5,12 @@ export function horizonLabel(s: number): string {
   return `${s}s`
 }
 
+/** Signed bps with one decimal: "+1.2", "−0.4". A value that rounds to zero is "0.0", never "−0.0" or "+0.0". */
 export function bps(v: number | null | undefined, digits = 1): string {
   if (v === null || v === undefined) return 'n/a'
   const s = Math.abs(v).toFixed(digits)
-  return v > 0 ? `+${s}` : v < 0 ? `−${s}` : s
+  if (Number(s) === 0) return s
+  return v > 0 ? `+${s}` : `−${s}`
 }
 
 /**
@@ -63,7 +65,8 @@ export function price(v: number): string {
 /** Figures resting on fewer fills than this are shown muted. */
 export const MIN_FILLS = 30
 
-export function tone(v: number | null | undefined, epsilon = 0.005): 'good' | 'bad' | 'flat' {
+/** Colour for a bps figure. Anything that prints as 0.0 is flat, so a grey 0.0 never shows red or blue. */
+export function tone(v: number | null | undefined, epsilon = 0.05): 'good' | 'bad' | 'flat' {
   if (v === null || v === undefined || Math.abs(v) < epsilon) return 'flat'
   return v > 0 ? 'good' : 'bad'
 }
@@ -84,6 +87,20 @@ const minute = new Intl.DateTimeFormat('en-US', {
 /** "Dec 4, 14:37" in UTC, for the "data through" lines. */
 export function throughTime(ts: number): string {
   return minute.format(ts * 1000)
+}
+
+/** Shown when the newest decoded fill is more than 2 hours older than the venue cutoff. */
+export const DECODING_BEHIND_NOTE = 'Decoding is behind; newer fills are still queued.'
+
+/**
+ * "Newest decoded fill Dec 5, 03:41 UTC." for next to "Data through", plus the behind note when the
+ * indexer says the newest decoded fill is more than 2 hours older than the venue cutoff.
+ */
+export function freshness(newestDecoded: number | null, behind: boolean): { line: string | null; note: string | null } {
+  return {
+    line: newestDecoded === null ? null : `Newest decoded fill ${throughTime(newestDecoded)} UTC.`,
+    note: behind ? DECODING_BEHIND_NOTE : null,
+  }
 }
 
 /**

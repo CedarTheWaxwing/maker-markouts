@@ -572,6 +572,12 @@ td.thin {
   color: var(--muted);
 }
 
+/* Decoding has fallen more than 2 hours behind the venue cutoff. */
+.window-line.behind {
+  margin-top: 4px;
+  color: var(--bad);
+}
+
 /* Byline and headline under the title. */
 .masthead .byline {
   margin-top: 4px;

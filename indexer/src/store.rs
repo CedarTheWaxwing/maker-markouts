@@ -338,6 +338,17 @@ impl Store {
             .await?)
     }
 
+    /// Time (unix seconds) of the newest decoded swap, before `before` when given.
+    /// Swap times are public chain data and carry no pair or maker.
+    pub async fn newest_decoded(&self, before: Option<i64>) -> Result<Option<i64>> {
+        let us: Option<i64> =
+            sqlx::query_scalar("SELECT max(ts_us) FROM fill_queue WHERE status = 'decoded' AND (?1 IS NULL OR ts_us < ?1 * 1000000)")
+                .bind(before)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(us.map(|u| u.div_euclid(1_000_000)))
+    }
+
     /// Pending swaps listed at or after `since_us`.
     pub async fn pending_since(&self, since_us: i64) -> Result<i64> {
         Ok(sqlx::query_scalar("SELECT count(*) FROM fill_queue WHERE status = 'pending' AND ts_us >= ?")

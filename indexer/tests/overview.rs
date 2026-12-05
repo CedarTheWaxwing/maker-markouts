@@ -515,3 +515,24 @@ async fn one_date_window_covers_collection_decoding_and_priced_fills() {
     let c = coverage_json(&store, None, None).await.unwrap();
     assert_eq!(c["window"], serde_json::json!({ "start": 900, "end": 1_009 }));
 }
+
+#[tokio::test]
+async fn coverage_reports_the_newest_decoded_fill_and_whether_decoding_is_behind() {
+    let store = empty_venue().await;
+    for (sig, ts, status) in [("a", 1_000, "decoded"), ("b", 1_500, "decoded"), ("c", 1_700, "pending"), ("d", 1_900, "decoded")] {
+        sqlx::query("INSERT INTO fill_queue (signature, pair, ts_us, slot, status) VALUES (?, 'WSOL/USDC', ?, 1, ?)")
+            .bind(sig)
+            .bind(ts * 1_000_000)
+            .bind(status)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+    // Venue cutoff 1,800: the swap at 1,900 is after it, so the newest decoded one is 1,500. 300s behind: fine.
+    let c = coverage_json(&store, None, Some(DELAYS)).await.unwrap();
+    assert_eq!((c["newest_decoded"].as_i64(), c["decoding_behind"].as_bool()), (Some(1_500), Some(false)));
+    // A cutoff more than 2 hours after the newest decoded swap: behind.
+    let late = Delays { venue_cutoff: 1_900 + 7_201, pair_cutoff: 1_500 };
+    let c = coverage_json(&store, None, Some(late)).await.unwrap();
+    assert_eq!((c["newest_decoded"].as_i64(), c["decoding_behind"].as_bool()), (Some(1_900), Some(true)));
+}
