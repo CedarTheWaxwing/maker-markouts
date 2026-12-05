@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, DATA_MODE, setDataWindow, type Coverage, type HorizonStat, type Meta, type Overview, type VenueReport } from './api'
+import { api, DATA_MODE, setDataWindow, type Coverage, type HorizonStat, type Meta, type Overview, type StablecoinPair, type VenueReport } from './api'
 import { bps, count, dateRange, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
 import { curveGap, findings, HEADLINE_HORIZON } from './insights'
 import { AUTHOR } from './site'
@@ -182,7 +182,8 @@ function VenueView({ overview }: { overview: Overview }) {
   const spread = report.overall.find((s) => s.horizon_s === 0)?.bps ?? null
   const later = report.overall.find((s) => s.horizon_s === HEADLINE_HORIZON)?.bps ?? null
   const gap = curveGap(report)
-  const pricedPairs = report.pairs.length + report.hidden.length
+  // Pairs whose fills feed the figures below: listed and held back priced pairs, not stablecoin pairs.
+  const pricedPairs = report.pairs.length + report.hidden.filter((h) => !h.stablecoin).length
 
   if (report.fills === 0) return <p className="empty">No fills in this window.</p>
 
@@ -220,6 +221,7 @@ function VenueView({ overview }: { overview: Overview }) {
 
       <SizeTable report={report} />
       <PairTable report={report} />
+      <StablecoinSection report={report} />
       <HiddenSection report={report} />
 
       <section className="block">
@@ -275,7 +277,8 @@ function VenueView({ overview }: { overview: Overview }) {
         <p className="note">
           Side is from the maker's view. {fills.left_out > 0 && (
             <>
-              {count(fills.left_out)} fills on pairs with no reference price, or traded by a single maker, are left out.{' '}
+              {count(fills.left_out)} fills on stablecoin pairs, pairs with no reference price, or pairs traded by a
+              single maker are left out.{' '}
             </>
           )}
           n/a: no reference trade in the prior 60 seconds.
@@ -375,8 +378,8 @@ function HiddenSection({ report }: { report: VenueReport }) {
       <h3>Not enough makers to show</h3>
       <p className="note">
         A pair is listed only when at least {MIN_PAIR_MAKERS} makers traded it in this window. These were traded by one
-        maker each, so they are counted here but not scored on their own. Their fills are still included in the
-        headline curve and the fill size figures, which pool all makers.
+        maker each, so they are counted here but not scored on their own. Fills on the priced ones are still included
+        in the headline curve and the fill size figures, which pool all makers.
       </p>
       <p className="note">Pairs: {pairs}.</p>
     </section>
@@ -400,9 +403,10 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
       <p>
         Every figure pools all makers; none is shown for a single maker. Markout = side × (reference at t + Δ − fill
         price) / fill price, in bps, where side is +1 when the maker bought. Reference: last Binance trade each second,
-        in USDC (USDT markets converted with USDCUSDT), at most 60s old. USDT, USD1, PYUSD, USDE and USDG against USDC
-        use a fixed 1.0 peg reference (peg ref); EURC uses Binance EURUSDT converted the same way. Averages are notional weighted unless marked as
-        per fill; numbers from fewer than {MIN_FILLS} fills are grey and kept out of the headline.
+        in USDC (USDT markets converted with USDCUSDT), at most 60s old. USDT/USDC uses 1 / USDCUSDT; EURC uses
+        Binance EURUSDT converted the same way. USD1, PYUSD, USDE and USDG have no time varying reference, so they get
+        a spread to $1 and no markouts. Averages are notional weighted unless marked as per fill; numbers from fewer
+        than {MIN_FILLS} fills are grey and kept out of the headline.
       </p>
       <p>
         Fills are decoded from Flint's on chain match events, so amounts are what the makers actually received and gave
@@ -444,17 +448,78 @@ function Byline() {
   )
 }
 
-// "binance:WIFUSDT/USDCUSDT" -> "WIFUSDT"; "peg:1.0" -> "peg ref". The USDT to USDC
-// conversion and the peg are explained in the footer and the full source is in the cell's tooltip.
+// "binance:WIFUSDT/USDCUSDT" -> "WIFUSDT"; "binance:1/USDCUSDT" -> "1/USDCUSDT". The USDT to
+// USDC conversion is explained in the footer and the full source is in the cell's tooltip.
 function refSymbol(source: string | null | undefined) {
   if (!source) return ''
-  if (source.startsWith('peg:')) return 'peg ref'
-  return source.replace('binance:', '').split('/')[0]
+  const s = source.replace('binance:', '')
+  return s.startsWith('1/') ? s : s.split('/')[0]
 }
 
 function refTitle(source: string): string {
-  if (source.startsWith('peg:')) return 'Fixed 1.0 USDC peg reference'
-  return source.replace('binance:', 'Binance ')
+  const s = source.replace('binance:', '')
+  return s.startsWith('1/') ? `Binance ${s.slice(2)}, inverted: USDT in USDC` : `Binance ${s}`
+}
+
+/**
+ * USD1, PYUSD, USDE and USDG against USDC: no time varying reference, so no markouts. Each row gives the
+ * average fill price against $1.00. Listed on the same maker rule and delays as the pair table.
+ */
+function StablecoinSection({ report }: { report: VenueReport }) {
+  const rows = report.stablecoins
+  if (rows.length === 0) return null
+  // As in By pair: the cutoffs are given at the top, and repeated here only when the rows differ.
+  const delayed = new Set(rows.map((p) => p.through)).size > 1
+  return (
+    <section className="block">
+      <h3>Stablecoin pairs</h3>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Pair</th>
+              <th scope="col" className="num" title="Distinct makers that traded the pair">
+                Makers
+              </th>
+              <th scope="col" className="num">
+                Fills
+              </th>
+              <th scope="col" className="num">
+                Notional
+              </th>
+              <th scope="col" className="num" title="Notional weighted average fill price minus $1.00">
+                Spread to $1 (bps)
+              </th>
+              {delayed && <th scope="col">Data through (UTC)</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p: StablecoinPair) => (
+              <tr key={p.pair}>
+                <th scope="row">{p.pair}</th>
+                <td className="num">{count(p.makers)}</td>
+                <td className="num">{count(p.fills)}</td>
+                <td className="num">{usd(p.notional)}</td>
+                <td className="num">{bps(p.spread_to_one_bps, 2)}</td>
+                {delayed && <td className="time">{p.through === null ? '' : throughTime(p.through)}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="note">
+        Average fill price against $1.00, notional weighted, in bps. This is a spread to $1, not a markout: these pairs
+        have no time varying reference, so nothing here says what happened after the fill. They are left out of the
+        headline, the curve, the summary and the fill size table.
+      </p>
+      {delayed && report.venue_through !== null && report.pair_through !== null && (
+        <p className="note through">
+          Pairs traded by {VENUE_DELAY_MAKERS} or more makers run through {throughTime(report.venue_through)} UTC. Pairs
+          traded by {MIN_PAIR_MAKERS} makers run through {throughTime(report.pair_through)} UTC.
+        </p>
+      )}
+    </section>
+  )
 }
 
 /** One markout cell; muted when it rests on too few fills to mean much. */

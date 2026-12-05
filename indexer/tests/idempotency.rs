@@ -142,7 +142,9 @@ async fn new_swaps_are_decoded_before_the_backlog() {
     queue_with_cursor(&store).await;
     // The visible window starts at 50, so "too_old" is not spent on.
     let plan = store.decode_plan(100, Some(50), 5).await.unwrap();
-    assert_eq!(plan.fresh, vec!["new_a", "new_b", "new_c"]);
+    // New swaps newest first, so the page's latest fills come first; backlog oldest first.
+    assert_eq!(plan.fresh, vec!["new_c", "new_b", "new_a"]);
+    assert_eq!(plan.fresh_left, 0);
     assert_eq!(plan.backlog, vec!["old_a", "old_b", "old_c"]);
     assert_eq!(plan.cursor_after_fresh.unwrap().signature, "new_c");
 }
@@ -154,21 +156,25 @@ async fn the_per_run_cap_covers_new_swaps_and_backlog_together() {
 
     // Room for 4: all 3 new swaps, then 1 from the backlog, oldest first.
     let plan = store.decode_plan(4, Some(50), 5).await.unwrap();
-    assert_eq!(plan.fresh, vec!["new_a", "new_b", "new_c"]);
+    assert_eq!(plan.fresh, vec!["new_c", "new_b", "new_a"]);
     assert_eq!(plan.backlog, vec!["old_a"]);
 
-    // Room for 2: new swaps only, and the cursor stops after the last one taken.
+    // Room for 2 (missed runs, more new swaps than the cap): the newest two,
+    // no backlog, and the cursor stays so the one left over is still new.
     let plan = store.decode_plan(2, Some(50), 5).await.unwrap();
-    assert_eq!(plan.fresh, vec!["new_a", "new_b"]);
+    assert_eq!(plan.fresh, vec!["new_c", "new_b"]);
+    assert_eq!(plan.fresh_left, 1);
     assert!(plan.backlog.is_empty());
-    store.advance_decode_cursor(plan.cursor_after_fresh.as_ref().unwrap()).await.unwrap();
-    // Pretend both were decoded; the next run starts with the new swap it didn't reach.
+    assert!(plan.cursor_after_fresh.is_none());
     for sig in &plan.fresh {
         store.mark(sig, "decoded", None).await.unwrap();
     }
+    // The next run finishes the new swaps before any backlog, then moves the cursor.
     let next = store.decode_plan(2, Some(50), 5).await.unwrap();
-    assert_eq!(next.fresh, vec!["new_c"]);
+    assert_eq!(next.fresh, vec!["new_a"]);
+    assert_eq!(next.fresh_left, 0);
     assert_eq!(next.backlog, vec!["old_a"]);
+    assert_eq!(next.cursor_after_fresh.unwrap().signature, "new_a");
 }
 
 #[tokio::test]
@@ -231,4 +237,27 @@ async fn running_the_same_batch_twice_gives_the_same_fill_count() {
     assert_eq!(after_first, after_second);
     // And a third run finds nothing left to do.
     assert_eq!(store.decode_plan(100, None, 5).await.unwrap(), Default::default());
+}
+
+#[tokio::test]
+async fn run_counts_are_kept_newest_first() {
+    let store = memory_store().await;
+    for (started_at, fresh) in [(1_000, 120), (2_800, 140), (1_900, 600)] {
+        let run = flint_indexer::store::RunStats { started_at, fresh_planned: fresh, fresh_decoded: fresh, ..Default::default() };
+        store.record_run(&run).await.unwrap();
+    }
+    let runs = store.recent_runs(2).await.unwrap();
+    assert_eq!(runs.iter().map(|r| (r.started_at, r.fresh_decoded)).collect::<Vec<_>>(), vec![(2_800, 140), (1_900, 600)]);
+}
+
+#[tokio::test]
+async fn planned_decodes_are_summed_over_the_last_day() {
+    let store = memory_store().await;
+    for (started_at, fresh, backlog) in [(1_000, 100, 500), (90_000, 600, 0), (95_000, 200, 400)] {
+        let run = flint_indexer::store::RunStats { started_at, fresh_planned: fresh, backlog_planned: backlog, ..Default::default() };
+        store.record_run(&run).await.unwrap();
+    }
+    // A day before t = 96,000 is t = 9,600: the run at 1,000 no longer counts.
+    assert_eq!(store.planned_since(96_000 - 86_400).await.unwrap(), 1_200);
+    assert_eq!(store.planned_since(200_000).await.unwrap(), 0);
 }

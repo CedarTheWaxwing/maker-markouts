@@ -43,11 +43,8 @@
   --bad-wash: rgba(150, 79, 52, 0.08);
   --chart-grid: #e6e4d8;
   --selected: #ebeae4;
-  --page-bg:
-    linear-gradient(rgba(212, 210, 196, 0.35) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(212, 210, 196, 0.35) 1px, transparent 1px),
-    #f4f3eb;
-  background-size: 48px 48px, 48px 48px, auto;
+  --page-bg: var(--paper);
+  background-size: auto;
   color-scheme: light;
 }
 

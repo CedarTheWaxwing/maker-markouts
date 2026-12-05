@@ -51,15 +51,40 @@ pub struct QueuePos {
     pub signature: String,
 }
 
-/// What one run decodes, in order: every new swap since the last run first,
-/// then the backlog, both oldest first, together at most the run's cap.
+/// Counts from one scheduled update, stored in `decode_runs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RunStats {
+    pub started_at: i64,
+    pub seconds: i64,
+    pub new_listed: i64,
+    pub fresh_planned: i64,
+    pub fresh_left: i64,
+    pub fresh_decoded: i64,
+    pub backlog_planned: i64,
+    pub backlog_decoded: i64,
+    pub failures: i64,
+    pub new_fills: i64,
+    pub pending_after: i64,
+    pub stopped_early: bool,
+}
+
+/// What one run decodes, in order: new swaps (after the decode cursor)
+/// newest first, then the backlog oldest first, together at most the run's
+/// cap. The backlog only gets room once every new swap fits in the run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DecodePlan {
-    /// Pending swaps after the decode cursor.
+    /// Pending swaps after the decode cursor, newest first, so the page's
+    /// newest fills are decoded even when runs were missed and the new swaps
+    /// outnumber the cap.
     pub fresh: Vec<String>,
-    /// Pending swaps at or before the cursor, inside the visible window.
+    /// Pending swaps after the cursor that didn't fit in this run. They stay
+    /// new (ahead of the cursor) and come first next run.
+    pub fresh_left: i64,
+    /// Pending swaps at or before the cursor, inside the visible window, oldest first.
     pub backlog: Vec<String>,
-    /// Where the cursor moves once every fresh swap has been tried.
+    /// Where the cursor moves once every fresh swap has been tried: the
+    /// newest one. `None` when some new swaps didn't fit, so the cursor stays
+    /// and they are still new next run.
     pub cursor_after_fresh: Option<QueuePos>,
 }
 
@@ -253,6 +278,74 @@ impl Store {
         Ok(())
     }
 
+    pub async fn record_run(&self, r: &RunStats) -> Result<()> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO decode_runs (started_at, seconds, new_listed, fresh_planned, fresh_left, fresh_decoded,
+                 backlog_planned, backlog_decoded, failures, new_fills, pending_after, stopped_early)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(r.started_at)
+        .bind(r.seconds)
+        .bind(r.new_listed)
+        .bind(r.fresh_planned)
+        .bind(r.fresh_left)
+        .bind(r.fresh_decoded)
+        .bind(r.backlog_planned)
+        .bind(r.backlog_decoded)
+        .bind(r.failures)
+        .bind(r.new_fills)
+        .bind(r.pending_after)
+        .bind(r.stopped_early)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The newest `limit` runs, newest first.
+    pub async fn recent_runs(&self, limit: i64) -> Result<Vec<RunStats>> {
+        let rows = sqlx::query(
+            "SELECT started_at, seconds, new_listed, fresh_planned, fresh_left, fresh_decoded, backlog_planned,
+                    backlog_decoded, failures, new_fills, pending_after, stopped_early
+             FROM decode_runs ORDER BY started_at DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RunStats {
+                started_at: r.get(0),
+                seconds: r.get(1),
+                new_listed: r.get(2),
+                fresh_planned: r.get(3),
+                fresh_left: r.get(4),
+                fresh_decoded: r.get(5),
+                backlog_planned: r.get(6),
+                backlog_decoded: r.get(7),
+                failures: r.get(8),
+                new_fills: r.get(9),
+                pending_after: r.get(10),
+                stopped_early: r.get(11),
+            })
+            .collect())
+    }
+
+    /// Transactions planned (new plus backlog) by runs that started at or after `since` (unix seconds).
+    pub async fn planned_since(&self, since: i64) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT coalesce(sum(fresh_planned + backlog_planned), 0) FROM decode_runs WHERE started_at >= ?")
+            .bind(since)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// Pending swaps listed at or after `since_us`.
+    pub async fn pending_since(&self, since_us: i64) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT count(*) FROM fill_queue WHERE status = 'pending' AND ts_us >= ?")
+            .bind(since_us)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// Move the decode cursor forward to `pos`. Never moves it back, so a
     /// retried or overlapping run can't undo a later one.
     pub async fn advance_decode_cursor(&self, pos: &QueuePos) -> Result<()> {
@@ -268,10 +361,10 @@ impl Store {
         Ok(())
     }
 
-    /// Plan one run: new swaps (after the cursor) first, then backlog swaps at
-    /// or before it, listed at or after `backlog_since_us` (the visible
-    /// window's start), both oldest first, at most `cap` in all. Swaps that
-    /// failed `max_attempts` times are left out.
+    /// Plan one run: new swaps (after the cursor) first, newest first, then
+    /// backlog swaps at or before it, listed at or after `backlog_since_us`
+    /// (the visible window's start), oldest first, at most `cap` in all.
+    /// Swaps that failed `max_attempts` times are left out.
     pub async fn decode_plan(&self, cap: i64, backlog_since_us: Option<i64>, max_attempts: i64) -> Result<DecodePlan> {
         let cap = cap.max(0);
         let cursor = self.decode_cursor().await?;
@@ -279,11 +372,21 @@ impl Store {
             Some(c) => (Some(c.ts_us), Some(c.signature.clone())),
             None => (None, None),
         };
+        let fresh_total: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM fill_queue
+             WHERE status = 'pending' AND attempts < ?3
+               AND (?1 IS NULL OR (ts_us, signature) > (?1, ?2))",
+        )
+        .bind(c_ts)
+        .bind(&c_sig)
+        .bind(max_attempts)
+        .fetch_one(&self.pool)
+        .await?;
         let fresh_rows = sqlx::query(
             "SELECT ts_us, signature FROM fill_queue
              WHERE status = 'pending' AND attempts < ?3
                AND (?1 IS NULL OR (ts_us, signature) > (?1, ?2))
-             ORDER BY ts_us ASC, signature ASC LIMIT ?4",
+             ORDER BY ts_us DESC, signature DESC LIMIT ?4",
         )
         .bind(c_ts)
         .bind(&c_sig)
@@ -291,7 +394,10 @@ impl Store {
         .bind(cap)
         .fetch_all(&self.pool)
         .await?;
-        let cursor_after_fresh = fresh_rows.last().map(|r| QueuePos { ts_us: r.get(0), signature: r.get(1) });
+        let fresh_left = fresh_total - fresh_rows.len() as i64;
+        // Newest first, so the first row is where the cursor goes once all of them are tried.
+        let cursor_after_fresh =
+            if fresh_left == 0 { fresh_rows.first().map(|r| QueuePos { ts_us: r.get(0), signature: r.get(1) }) } else { None };
         let fresh: Vec<String> = fresh_rows.into_iter().map(|r| r.get(1)).collect();
 
         let mut backlog = Vec::new();
@@ -313,7 +419,7 @@ impl Store {
             .await?;
             backlog = rows.into_iter().map(|r| r.get(0)).collect();
         }
-        Ok(DecodePlan { fresh, backlog, cursor_after_fresh })
+        Ok(DecodePlan { fresh, fresh_left, backlog, cursor_after_fresh })
     }
 
     /// Save a decoded transaction and mark it done in one database transaction.

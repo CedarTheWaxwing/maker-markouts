@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::guard::{may_name, slow_pairs, thin_pairs, GuardFill, MIN_FILLS};
 use crate::markouts::{aggregate, combine, markout_bps, size_bucket, Fill, HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, SIZE_BUCKETS};
-use crate::prices::{PriceSource, Reference, Series};
+use crate::prices::{is_stablecoin_pair, PriceSource, Reference, Series};
 use crate::store::{FillRow, Store};
 
 /// Seconds of history kept before each fill, so `m(t)` has a recent trade.
@@ -75,6 +75,24 @@ pub struct SizeReport {
     pub stats: Vec<HorizonStat>,
 }
 
+/// A dollar stablecoin pair with no time varying reference (USD1, PYUSD,
+/// USDE, USDG against USDC). No markouts: only the average fill price against
+/// $1.00. Listed on the same maker rule and delays as every other pair.
+#[derive(Debug, Clone, Serialize)]
+pub struct StablecoinPair {
+    pub pair: String,
+    /// Distinct makers that traded the pair. A count only.
+    pub makers: usize,
+    pub fills: usize,
+    pub notional: f64,
+    /// Notional weighted average fill price minus $1.00, in bps. A spread to
+    /// $1, not a markout: it says nothing about what happened after the fill.
+    pub spread_to_one_bps: Option<f64>,
+    /// Same as [`PairReport::through`] and [`PairReport::pair_delay`].
+    pub through: Option<i64>,
+    pub pair_delay: bool,
+}
+
 /// A pair with no reference price: fill count only.
 #[derive(Debug, Clone, Serialize)]
 pub struct UnpricedPair {
@@ -82,11 +100,13 @@ pub struct UnpricedPair {
     pub fills: usize,
 }
 
-/// A priced pair with too few makers to show on its own: fill count only.
+/// A priced or stablecoin pair with too few makers to show on its own: fill count only.
 #[derive(Debug, Clone, Serialize)]
 pub struct HiddenPair {
     pub pair: String,
     pub fills: usize,
+    /// True for a dollar stablecoin pair, whose fills feed no pooled figure.
+    pub stablecoin: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,8 +125,11 @@ pub struct VenueReport {
     pub notional: f64,
     /// Priced pairs with enough makers to show on their own.
     pub pairs: Vec<PairReport>,
+    /// Dollar stablecoin pairs with enough makers: spread to $1 only. Not in
+    /// any figure that pools markouts (headline, curve, summary, size table).
+    pub stablecoins: Vec<StablecoinPair>,
     pub unpriced: Vec<UnpricedPair>,
-    /// Priced pairs held back for having a single maker. Their fills still count in `overall` and `by_size`.
+    /// Priced and stablecoin pairs held back for having a single maker. Their fills still count in `overall` and `by_size`.
     pub hidden: Vec<HiddenPair>,
     /// Notional weighted across every priced fill, all makers combined.
     pub overall: Vec<HorizonStat>,
@@ -163,18 +186,11 @@ pub struct Overview {
 
 pub async fn reference_for(store: &Store, pair: &str, start: i64, end: i64) -> Result<Option<(Reference, String)>> {
     let Some(source) = PriceSource::for_pair(pair) else { return Ok(None) };
-    let symbols = source.symbols();
-    let mut series = Vec::with_capacity(symbols.len());
-    for symbol in &symbols {
-        series.push(Series::new(store.price_series(symbol, start, end).await?));
-    }
-    let reference = if source == PriceSource::Peg {
-        Reference::Fixed(1.0)
-    } else if series.len() == 2 {
-        let den = series.pop().unwrap();
-        Reference::Ratio(series.pop().unwrap(), den)
-    } else {
-        Reference::Direct(series.pop().unwrap())
+    let series = |symbol: &'static str| async move { Ok::<_, anyhow::Error>(Series::new(store.price_series(symbol, start, end).await?)) };
+    let reference = match source {
+        PriceSource::Direct(s) => Reference::Direct(series(s).await?),
+        PriceSource::ViaUsdt(s) => Reference::Ratio(series(s).await?, series(crate::prices::USDC_USDT).await?),
+        PriceSource::Inverse(s) => Reference::Inverse(series(s).await?),
     };
     Ok(Some((reference, source.label())))
 }
@@ -198,8 +214,10 @@ struct Partition {
     makers: usize,
     /// Fills on priced pairs, oldest first. These feed the headline and the size buckets.
     priced: Vec<FillRow>,
+    /// Fills on dollar stablecoin pairs with no time varying reference. They feed only their own table.
+    stable: Vec<FillRow>,
     unpriced: Vec<UnpricedPair>,
-    /// Priced pairs with too few makers to show on their own.
+    /// Priced and stablecoin pairs with too few makers to show on their own.
     thin: BTreeSet<String>,
 }
 
@@ -212,11 +230,11 @@ impl Partition {
     /// Thin pairs with their fill counts, most fills first.
     fn hidden(&self) -> Vec<HiddenPair> {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for f in self.priced.iter().filter(|f| self.thin.contains(&f.pair)) {
+        for f in self.priced.iter().chain(&self.stable).filter(|f| self.thin.contains(&f.pair)) {
             *counts.entry(&f.pair).or_default() += 1;
         }
         let mut hidden: Vec<HiddenPair> =
-            counts.into_iter().map(|(pair, fills)| HiddenPair { pair: pair.to_string(), fills }).collect();
+            counts.into_iter().map(|(pair, fills)| HiddenPair { pair: pair.to_string(), fills, stablecoin: is_stablecoin_pair(pair) }).collect();
         hidden.sort_by(|a, b| b.fills.cmp(&a.fills).then_with(|| a.pair.cmp(&b.pair)));
         hidden
     }
@@ -225,17 +243,47 @@ impl Partition {
 fn partition(rows: Vec<FillRow>) -> Partition {
     let total = rows.len();
     let makers = rows.iter().map(|f| f.maker_id).collect::<BTreeSet<_>>().len();
-    let (priced, unpriced_rows): (Vec<FillRow>, Vec<FillRow>) =
-        rows.into_iter().partition(|f| PriceSource::for_pair(&f.pair).is_some());
+    let (priced, rest): (Vec<FillRow>, Vec<FillRow>) = rows.into_iter().partition(|f| PriceSource::for_pair(&f.pair).is_some());
+    let (stable, unpriced_rows): (Vec<FillRow>, Vec<FillRow>) = rest.into_iter().partition(|f| is_stablecoin_pair(&f.pair));
 
-    let guard: Vec<GuardFill> = priced.iter().map(|f| GuardFill { maker_id: f.maker_id, pair: &f.pair }).collect();
+    let guard: Vec<GuardFill> =
+        priced.iter().chain(&stable).map(|f| GuardFill { maker_id: f.maker_id, pair: &f.pair }).collect();
     let thin = thin_pairs(&guard);
 
     let mut unpriced: Vec<UnpricedPair> =
         group_by_pair(unpriced_rows).into_iter().map(|(pair, rows)| UnpricedPair { pair, fills: rows.len() }).collect();
     unpriced.sort_by(|a, b| b.fills.cmp(&a.fills).then_with(|| a.pair.cmp(&b.pair)));
 
-    Partition { total, makers, priced, unpriced, thin }
+    Partition { total, makers, priced, stable, unpriced, thin }
+}
+
+/// The stablecoin table: one row per listed stablecoin pair, most notional first.
+fn stablecoin_rows(rows: &[FillRow], thin: &BTreeSet<String>, delays: Option<Delays>, slow: &BTreeSet<String>) -> Vec<StablecoinPair> {
+    let mut by_pair: BTreeMap<&str, Vec<&FillRow>> = BTreeMap::new();
+    for f in rows.iter().filter(|f| !thin.contains(&f.pair)) {
+        by_pair.entry(&f.pair).or_default().push(f);
+    }
+    let mut out: Vec<StablecoinPair> = by_pair
+        .into_iter()
+        .map(|(pair, fills)| {
+            let notional = fills.iter().fold(0.0, |a, f| a + f.notional());
+            // Notional weighted average price: total quote over total base.
+            let base: f64 = fills.iter().map(|f| f.base_atoms as f64 / 10f64.powi(f.base_decimals as i32)).sum();
+            let spread_to_one_bps = (base > 0.0).then(|| (notional / base - 1.0) * 1e4);
+            let pair_delay = delays.is_some() && slow.contains(pair);
+            StablecoinPair {
+                pair: pair.to_string(),
+                makers: fills.iter().map(|f| f.maker_id).collect::<BTreeSet<_>>().len(),
+                fills: fills.len(),
+                notional,
+                spread_to_one_bps,
+                through: delays.map(|d| if pair_delay { d.pair_cutoff } else { d.venue_cutoff }),
+                pair_delay,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.notional.total_cmp(&a.notional));
+    out
 }
 
 struct Summary {
@@ -321,6 +369,7 @@ pub async fn venue_report(
     let last_ts = rows.last().map(|f| f.block_time);
     let p = partition(rows);
     let hidden = p.hidden();
+    let stablecoins = stablecoin_rows(&p.stable, &p.thin, delays, &slow);
     let priced_fills = p.priced.len();
     // A fold, not `sum()`: summing no fills would give -0.0, which prints as "-0.0" in JSON.
     let notional = p.priced.iter().fold(0.0, |a, f| a + f.notional());
@@ -339,6 +388,7 @@ pub async fn venue_report(
         priced_fills,
         notional,
         pairs,
+        stablecoins,
         unpriced: p.unpriced,
         hidden,
         overall: s.overall,
@@ -540,7 +590,7 @@ mod tests {
         }
         rows.push(row(1, "ORCA/USDC", 5_000));
         let json = serde_json::to_string(&partition(rows).hidden()).unwrap();
-        assert_eq!(json, r#"[{"pair":"ORCA/USDC","fills":1}]"#);
+        assert_eq!(json, r#"[{"pair":"ORCA/USDC","fills":1,"stablecoin":false}]"#);
     }
 }
 

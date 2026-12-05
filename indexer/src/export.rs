@@ -4,7 +4,7 @@
 //! Layout under the output folder:
 //!
 //! ```text
-//! meta.json                  generated_at, venue_cutoff, pair_cutoff, delays, windows, pairs
+//! meta.json                  generated_at, venue_cutoff, pair_cutoff, delays, windows, pairs, runs
 //! <window>/overview.json     same as GET /api/overview: { markouts, fills }
 //! <window>/coverage.json     same as GET /api/coverage
 //! ```
@@ -49,6 +49,23 @@ pub const MAX_DECODES_PER_RUN: i64 = 600;
 /// retried with backoff), so an outage or a rate limit doesn't burn the run.
 /// The swaps it didn't reach stay queued for the next run.
 pub const MAX_RPC_FAILURES_IN_A_ROW: usize = 20;
+
+/// Most transactions all runs together may plan in any 24 hours. The Helius
+/// free plan is 1M credits a month, about 33,000 a day; this leaves room for
+/// RPC retries and the maker account refresh. Runs can now come from two
+/// triggers (the Cloudflare Worker and GitHub's own schedule as a fallback),
+/// so the budget, not the run count, keeps the plan's limit. Override with
+/// `DAILY_DECODE_BUDGET`.
+pub const DAILY_DECODE_BUDGET: i64 = 30_000;
+
+/// This run's cap: the per run cap, cut to what is left of the daily budget
+/// after `used` (transactions planned by runs in the last 24 hours).
+pub fn run_cap(per_run: i64, daily_budget: i64, used: i64) -> i64 {
+    per_run.min(daily_budget - used).max(0)
+}
+
+/// Scheduled updates listed in `meta.json`, newest first.
+pub const RUNS_IN_META: i64 = 10;
 
 /// Largest file the export will write.
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -285,6 +302,8 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
             "windows": window_meta,
             "pairs": pairs,
             "horizons": DEFAULT_HORIZONS,
+            // What the last scheduled updates listed and decoded: counts only.
+            "runs": store.recent_runs(RUNS_IN_META).await?,
         }),
     )?;
     Ok(w.summary)
@@ -309,6 +328,14 @@ pub fn iso_utc(ts: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_daily_budget_cuts_the_run_cap() {
+        assert_eq!(run_cap(600, 30_000, 0), 600);
+        assert_eq!(run_cap(600, 30_000, 29_700), 300);
+        assert_eq!(run_cap(600, 30_000, 30_000), 0);
+        assert_eq!(run_cap(600, 30_000, 31_000), 0);
+    }
 
     #[test]
     fn iso_dates() {

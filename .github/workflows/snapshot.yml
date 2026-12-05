@@ -2,10 +2,12 @@
 # build the page in static mode and deploy it to Cloudflare Pages.
 #
 # Each run is incremental: Flint's listing resumes from each pair's cursor, and
-# decoding takes every swap listed since the last run first (the decode cursor
-# in the database), then spends what is left of MAX_DECODES_PER_RUN (600, set
-# in indexer/src/export.rs) on the backlog, oldest first. Writes are keyed on
-# signature, so a retried run adds no duplicate fills.
+# decoding takes every swap listed since the last run first, newest first (the
+# decode cursor in the database), then spends what is left of
+# MAX_DECODES_PER_RUN (600, set in indexer/src/export.rs) on the backlog,
+# oldest first. The backlog gets nothing until every new swap is done. Writes
+# are keyed on signature, so a retried run adds no duplicate fills. Each run's
+# counts go to the job summary, the decode_runs table and meta.json ("runs").
 #
 # The SQLite database lives in the Actions cache between runs. Caches can't be
 # overwritten, so each run saves under a new key and the next run restores the
@@ -14,8 +16,8 @@
 # catches up. Run it manually with "fresh" ticked to test that path.
 #
 # A push to main that changes web/ runs in UI only mode: it exports from the
-# cached database without fetching anything new, builds and deploys the page,
-# and saves nothing back. It takes a few minutes instead of a full data run.
+# cached database without listing or decoding (no RPC), fetches any missing
+# Binance reference prices, builds and deploys the page, and saves nothing back. It takes a few minutes instead of a full data run.
 #
 # Secrets: SOLANA_RPC_URL, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 # Optional variable: CF_PAGES_PROJECT (defaults to maker-markouts).
@@ -27,7 +29,12 @@ on:
     branches: [main]
     paths: ["web/**"]
   schedule:
-    # Every 30 minutes, off the hour: GitHub delays scheduled runs most at :00.
+    # Fallback only. The Cloudflare Worker in worker/ starts this workflow every
+    # 30 minutes with workflow_dispatch, because GitHub runs its own schedule
+    # late or not at all under load (one run in the 8 hours after this cron
+    # went in). A scheduled run skips itself (the gate job) while the Worker's
+    # dispatches are arriving, and DAILY_DECODE_BUDGET in the indexer keeps
+    # RPC use inside the plan whichever trigger fires.
     - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
@@ -36,18 +43,44 @@ on:
         type: boolean
         default: false
 
-# Data runs queue behind each other; a newer UI run replaces an older one. The
-# two kinds use separate groups so a push never cancels a waiting data run.
-concurrency:
-  group: snapshot-${{ github.event_name == 'push' && 'ui' || 'data' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
-
 permissions:
   contents: read
-  actions: write # to delete old database caches
+  actions: write # to delete old database caches; also lets the gate read recent runs
 
 jobs:
+  # A scheduled run is a fallback for the Worker. If the Worker dispatched a
+  # run in the last 45 minutes it is working, so this one does nothing.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          skip=false
+          if [ "$EVENT" = "schedule" ]; then
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/snapshot.yml/runs?event=workflow_dispatch&per_page=1" --jq '.workflow_runs[0].created_at // empty')
+            if [ -n "$last" ] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 2700 ]; then
+              echo "The Worker dispatched a run at $last; skipping this scheduled fallback."
+              skip=true
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   snapshot:
+    needs: gate
+    if: ${{ needs.gate.outputs.skip != 'true' }}
+    # Data runs queue behind each other; a newer UI run replaces an older one.
+    # The two kinds use separate groups so a push never cancels a waiting data
+    # run. Set on the job, not the workflow, so a skipped fallback run never
+    # takes a dispatched run's place in the queue.
+    concurrency:
+      group: snapshot-${{ github.event_name == 'push' && 'ui' || 'data' }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     # A normal run takes a few minutes. One that runs past 30 makes the next
     # scheduled run wait in the queue (see concurrency), never run alongside it.

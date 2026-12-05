@@ -6,7 +6,7 @@ Where the price went after Flint Spot market maker fills, pooled across every ma
 
 **60 second video:** _link coming_
 
-**Headline:** the page writes it from the current data, for example "Across all makers on Flint, fills keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 30s." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
+**Headline:** the page writes it from the current data, for example "Across all makers on Flint, fills keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 5m." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
 
 **Data:** the hosted page is a static snapshot refreshed every 30 minutes. Venue wide figures run about an hour behind; fills on pairs traded by fewer than 3 makers run 24 hours behind, in every figure. It shows the last 30 days by default; an "All history" toggle appears once more than 30 days have been collected. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
 
@@ -46,7 +46,8 @@ The first run builds the API and the page (a few minutes), then serves both at h
 * A headline sentence about the venue, written from the data, at the fill and 5m. It names a pair only when 3 or more makers and 30 or more fills back it
 * Markout curve at 0, 1s, 5s, 30s, 1m and 5m: notional weighted across all makers, with the plain average for comparison
 * Adverse selection by fill size (under $10 to $1k and up); buckets with fewer than 30 fills are hidden and counted, and cells resting on fewer than 30 fills are greyed
-* By pair: makers, fills, notional, markouts, Binance reference ("peg ref" for dollar stablecoins)
+* By pair: makers, fills, notional, markouts, Binance reference (USDT/USDC uses 1/USDCUSDT)
+* Stablecoin pairs (USD1, PYUSD, USDE, USDG against USDC): makers, fills, notional and the average fill price against $1.00 in bps. A spread to $1, not a markout, and left out of every pooled figure
 * Latest fills: time, pair, side, price, notional, markouts and a Solscan transaction link
 * "Not enough makers to show": pairs and sizes held back, with fill counts only
 * Coverage line: "X% of swaps decoded for <date range>", for the window being shown
@@ -74,7 +75,7 @@ Flint public API             Solana RPC              Binance public data
 3. **Price.** Binance trades are bucketed per second; USDT markets are converted to USDC at the same second (USDT traded about 12 bps above USDC).
 4. **Serve.** The API computes venue wide markouts on request; the page draws them.
 
-Each run decodes every swap listed since the last run first (a decode cursor in the database marks where the last run stopped), then spends what is left of `MAX_DECODES_PER_RUN` (600, in `indexer/src/export.rs`) on the backlog inside the visible window, oldest first. RPC calls are paced (`--rps 3`) and retried with backoff; a run stops decoding after 20 RPC failures in a row. Swaps the RPC no longer has are counted apart as unavailable.
+Each run decodes every swap listed since the last run first, newest first (a decode cursor in the database marks where the last finished batch of new swaps ended), then spends what is left of `MAX_DECODES_PER_RUN` (600, in `indexer/src/export.rs`) on the backlog inside the visible window, oldest first. When runs were missed and the new swaps outnumber the cap, the newest go first and the rest stay new for the next run, so the latest fills always land. Each run's counts (new swaps listed, new decoded, backlog decoded, failures) go to the job summary and to `meta.json` under `runs`. RPC calls are paced (`--rps 3`) and retried with backoff; a run stops decoding after 20 RPC failures in a row. Swaps the RPC no longer has are counted apart as unavailable.
 
 Makers are numeric IDs on chain, not wallets. The indexer stores each maker's id, account and keys for internal use, but the page and the exported files never include them.
 
@@ -103,7 +104,7 @@ Output: `meta.json`, then per window (`30d`, `all`): `overview.json` (venue wide
 
 ### Refresh every 30 minutes on GitHub Actions and Cloudflare Pages (free)
 
-`.github/workflows/snapshot.yml` runs every 30 minutes (cron `7,37 * * * *`, and on demand). Runs are incremental and queue behind each other, never side by side; a retried run adds no duplicate fills. It restores the database from the Actions cache, runs the export, saves the database under a new cache key, builds the page in static mode and deploys `web/dist` to Cloudflare Pages. If anything fails, nothing is deployed and the previous snapshot stays live. If the cache is gone (first run, or unused for 7 days), it starts from the committed `data/flint.db` and catches up; tick **fresh** when running it manually to test that path.
+`.github/workflows/snapshot.yml` runs every 30 minutes, started by a small Cloudflare Worker (`worker/`, cron `7,37 * * * *`) through `workflow_dispatch`, because GitHub runs its own schedule late or not at all under load. The workflow keeps GitHub's schedule as a fallback: a scheduled run skips itself when the Worker dispatched one in the last 45 minutes. Whichever trigger fires, the indexer caps decoding at `DAILY_DECODE_BUDGET` (30,000 transactions in any 24 hours, in `indexer/src/export.rs`), so extra runs can't take RPC use past the free plan. Runs are incremental and queue behind each other, never side by side; a retried run adds no duplicate fills. It restores the database from the Actions cache, runs the export, saves the database under a new cache key, builds the page in static mode and deploys `web/dist` to Cloudflare Pages. If anything fails, nothing is deployed and the previous snapshot stays live. If the cache is gone (first run, or unused for 7 days), it starts from the committed `data/flint.db` and catches up; tick **fresh** when running it manually to test that path.
 
 A push to `main` that changes `web/` runs the same workflow in UI only mode: it exports from the cached database with `--no-index` (nothing new is fetched), builds and deploys the page, and saves nothing back, so a page change is live in a few minutes. If no cached database exists it stops rather than deploy the older committed data.
 
@@ -113,6 +114,7 @@ One time setup:
 2. **Cloudflare.** In the dashboard: Workers & Pages, Create, Pages, Upload assets, and name the project `maker-markouts` (upload any placeholder file once; the workflow replaces it). Then My Profile, API Tokens, Create Token, with the **Cloudflare Pages: Edit** permission. Note your Account ID from the Workers & Pages overview.
 3. **GitHub.** In the repo: Settings, Secrets and variables, Actions, and add three repository secrets: `SOLANA_RPC_URL` (the Helius URL with its key), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. If the Pages project has another name, add a repository variable `CF_PAGES_PROJECT`.
 4. **First run.** Actions, Snapshot, Run workflow. Each run decodes at most 600 transactions, new swaps first, so a full 30 day backlog fills in over many runs.
+5. **Trigger.** Create a fine-grained GitHub token (Settings, Developer settings, Fine-grained tokens) for this repository only, with **Actions: Read and write** and nothing else, and add it as the repository secret `GH_DISPATCH_TOKEN`. Give the Cloudflare token **Workers Scripts: Edit** as well. Then Actions, Deploy snapshot trigger, Run workflow (it also runs on any push that changes `worker/`). It tests and deploys the Worker and stores the token as a Worker secret. The Worker has no public URL; its cron runs show under Workers & Pages, maker-markouts-trigger, Logs.
 
 Costs: standard Actions runners are free for public repos (a private repo's free allowance would not cover 48 runs a day). The Helius free plan has 1M credits a month; 48 runs a day at the 600 cap is at most 864,000 `getTransaction` calls. Cloudflare Pages' free plan lists 500 builds a month; 48 deploys a day is about 1,440 a month, so check that direct uploads don't count against it. GitHub may delay scheduled runs under load, and disables schedules in a public repo after 60 days with no repo activity. Secrets are only read from GitHub secrets; the indexer never prints the RPC URL.
 
@@ -120,7 +122,7 @@ Costs: standard Actions runners are free for public repos (a private repo's free
 
 ```powershell
 cd indexer
-cargo test                                  # 55 tests: decoder, prices, markouts, anonymity guard, delays, decode order and cap, idempotent storage
+cargo test                                  # 69 tests: decoder, prices, markouts, anonymity guard, delays, decode order, cap and daily budget, idempotent storage
 cargo run -- backfill --pair ORCA/USDC      # list and decode fills into indexer/data/flint.db
 cargo run -- prices --pair ORCA/USDC        # fetch Binance prices around those fills
 cargo run -- markouts                       # print venue wide markouts in the terminal
@@ -141,7 +143,8 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 
 * Only fills Flint's public API lists are indexed; history beyond about 30 days isn't available there.
 * ORCA trades thinly on Binance, so short horizons skip some fills.
-* Dollar stablecoins against USDC (USDT, USD1, PYUSD, USDE, USDG) are scored against a fixed 1.0 peg, not a market price, so a depeg shows up as markout. EURC uses Binance EURUSDT converted with USDCUSDT. QQQX and tokens without a usable Binance market (SKR, ME, GRASS, POPCAT) are unpriced: their fills are counted but not scored.
+* USDT/USDC is priced as 1 / Binance USDCUSDT and EURC/USDC as EURUSDT / USDCUSDT. USD1, PYUSD, USDE and USDG have no Binance market and get a spread to $1 instead of markouts. QQQX and tokens without a usable Binance market (SKR, ME, GRASS, POPCAT) are unpriced: their fills are counted but not scored.
+* GitHub runs scheduled workflows late or not at all under load: between the 30 minute schedule going in (Dec 4 21:28 UTC) and Dec 5 05:00 UTC only one scheduled run happened. The Cloudflare Worker trigger fixes that once it is deployed; until then the page can lag well past the delays it states.
 * USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
 * The hosted snapshot is a partial sample until the decode queue clears (each run decodes up to 600 transactions: new swaps first, then the backlog oldest first); the page says what share of the visible window is decoded.
 * Pairs traded by a single maker in the window are not scored on their own; they sit under "Not enough makers to show" but still count in the pooled headline and size figures.

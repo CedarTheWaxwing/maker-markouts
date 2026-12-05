@@ -1,0 +1,22 @@
+# Starts the Snapshot workflow every 30 minutes. GitHub runs its own schedule
+# late or not at all under load; a Cloudflare cron trigger is on time, and a
+# workflow_dispatch it sends starts right away.
+#
+# Deployed by .github/workflows/trigger-worker.yml, which also sets the
+# GH_DISPATCH_TOKEN secret (a fine-grained GitHub token for this repository
+# with Actions: read and write). Nothing to install locally.
+
+name = "maker-markouts-trigger"
+main = "index.js"
+compatibility_date = "2026-12-01"
+# No public URL: the Worker only runs on its schedule.
+workers_dev = false
+
+[triggers]
+# Same minutes as the GitHub schedule it replaces: off the hour.
+crons = ["7,37 * * * *"]
+
+[vars]
+REPO = "CedarTheWaxwing/maker-markouts"
+WORKFLOW = "snapshot.yml"
+REF = "main"

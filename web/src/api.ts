@@ -39,8 +39,22 @@ export type SizeReport = {
 /** A pair with no reference price: fill count only. */
 export type UnpricedPair = { pair: string; fills: number }
 
-/** A priced pair held back because a single maker traded it: fill count only. */
-export type HiddenPair = { pair: string; fills: number }
+/** A priced or stablecoin pair held back because a single maker traded it: fill count only. */
+export type HiddenPair = { pair: string; fills: number; stablecoin: boolean }
+
+/**
+ * A dollar stablecoin pair with no time varying reference (USD1, PYUSD, USDE, USDG against USDC).
+ * No markouts: only the notional weighted average fill price against $1.00, in bps.
+ */
+export type StablecoinPair = {
+  pair: string
+  makers: number
+  fills: number
+  notional: number
+  spread_to_one_bps: number | null
+  through: number | null
+  pair_delay: boolean
+}
 
 export type VenueReport = {
   horizons: number[]
@@ -57,8 +71,10 @@ export type VenueReport = {
   notional: number
   /** Priced pairs with at least two makers. */
   pairs: PairReport[]
+  /** Stablecoin pairs with at least two makers: spread to $1, no markouts. */
+  stablecoins: StablecoinPair[]
   unpriced: UnpricedPair[]
-  /** Single maker pairs, held back from the table. Their fills still count in `overall` and `by_size`. */
+  /** Single maker pairs, held back from the tables. Priced ones still count in `overall` and `by_size`. */
   hidden: HiddenPair[]
   overall: HorizonStat[]
   /** Size buckets with 30+ fills only. */
@@ -152,6 +168,23 @@ export type Meta = {
   windows: WindowMeta[]
   pairs: string[]
   horizons: number[]
+  /** The last scheduled updates, newest first: counts only. */
+  runs: RunStats[]
+}
+
+export type RunStats = {
+  started_at: number
+  seconds: number
+  new_listed: number
+  fresh_planned: number
+  fresh_left: number
+  fresh_decoded: number
+  backlog_planned: number
+  backlog_decoded: number
+  failures: number
+  new_fills: number
+  pending_after: number
+  stopped_early: boolean
 }
 
 // Static mode reads one window folder at a time (`30d` or `all`).

@@ -11,10 +11,21 @@ export function bps(v: number | null | undefined, digits = 1): string {
   return v > 0 ? `+${s}` : v < 0 ? `−${s}` : s
 }
 
+/**
+ * Compact dollars, the same everywhere: $1.4M, $14M, $893k, $13k, $1.2k, $250, $2.50.
+ * One decimal below 10 of a unit, none above; a value that rounds up to the next unit moves to it.
+ */
 export function usd(v: number): string {
-  if (v >= 1000) return `$${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k`
-  if (v > 0 && v < 0.01) return '<$0.01'
-  return `$${v.toFixed(v < 10 ? 2 : 0)}`
+  const sign = v < 0 ? '-' : ''
+  const a = Math.abs(v)
+  const scaled = (x: number, unit: string) => {
+    const s = x.toFixed(x < 9.95 ? 1 : 0)
+    return `${sign}$${s.endsWith('.0') ? s.slice(0, -2) : s}${unit}`
+  }
+  if (a >= 999_500) return scaled(a / 1e6, 'M')
+  if (a >= 999.5) return scaled(a / 1e3, 'k')
+  if (a > 0 && a < 0.01) return `${sign}<$0.01`
+  return `${sign}$${a.toFixed(a < 10 ? 2 : 0)}`
 }
 
 export function count(v: number): string {

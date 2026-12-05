@@ -254,7 +254,7 @@ async fn fills_priced(store: &Store, base: i64, maker: i64, n: i64, base_atoms: 
     }
 }
 
-/// Adds USDT/USDC (peg reference) to the venue.
+/// Adds USDT/USDC (priced as 1 / USDCUSDT) to the venue.
 async fn add_usdt_pair(store: &Store) {
     sqlx::query("INSERT INTO spots (id, name, mint, decimals) VALUES (3, 'USDT', 'mint3', 6)").execute(&store.pool).await.unwrap();
     sqlx::query("INSERT INTO pairs (base_id, quote_id, label, fee_hbps) VALUES (3, 0, 'USDT/USDC', 0)").execute(&store.pool).await.unwrap();
@@ -285,46 +285,167 @@ async fn headline_never_names_a_two_maker_pair_or_a_thin_three_maker_pair() {
     assert_eq!(r.underwater, vec!["ORCA/USDC".to_string()]);
 }
 
-#[tokio::test]
-async fn stablecoin_pairs_score_against_a_fixed_peg() {
-    let store = empty_venue().await;
-    add_usdt_pair(&store).await;
-    // Makers buy 100 USDT for 100.01 USDC: 1.0001 against the 1.0 peg is about -1 bp. No price series exists.
-    for maker in [1, 2, 3] {
-        fills_priced(&store, 3, maker, 20, 100_000_000, 100_010_000).await;
-    }
-    let r = overview(&store, None, None).await.unwrap().markouts;
-    let usdt = r.pairs.iter().find(|p| p.pair == "USDT/USDC").unwrap();
-    assert_eq!(usdt.source, "peg:1.0");
-    let expected = (1.0 - 1.0001) / 1.0001 * 1e4;
-    for s in &usdt.stats {
-        assert_eq!((s.fills, s.skipped), (60, 0), "{s:?}");
-        assert!((s.bps.unwrap() - expected).abs() < 1e-6, "{s:?}");
-    }
-    assert_eq!(r.priced_fills, 60);
-    assert!(r.unpriced.is_empty());
+/// Adds a 6 decimal spot and its USDC pair (`id`, `name`), e.g. USD1/USDC or EURC/USDC.
+async fn add_pair(store: &Store, id: i64, name: &str) {
+    sqlx::query("INSERT INTO spots (id, name, mint, decimals) VALUES (?, ?, ?, 6)")
+        .bind(id)
+        .bind(name)
+        .bind(format!("mint{id}"))
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO pairs (base_id, quote_id, label, fee_hbps) VALUES (?, 0, ?, 0)")
+        .bind(id)
+        .bind(format!("{name}/USDC"))
+        .execute(&store.pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
-async fn peg_pairs_follow_the_same_listing_and_delay_rules() {
-    let store = empty_venue().await;
+async fn usdt_reference_is_one_over_usdcusdt_and_moves_with_it() {
+    let store = Store::open("sqlite::memory:").await.unwrap();
+    sqlx::query("INSERT INTO spots (id, name, mint, decimals) VALUES (0, 'USDC', 'mint0', 6)").execute(&store.pool).await.unwrap();
     add_usdt_pair(&store).await;
+    // USDC costs 1.0010 USDT until t = 1,029, then 1.0000: USDT in USDC rises from 1/1.0010 to 1.0.
+    let points: Vec<(i64, f64)> = (800..2_200).map(|t| (t, if t < 1_030 { 1.0010 } else { 1.0 })).collect();
+    store.save_prices("USDCUSDT", (800, 2_200), &points, points.len()).await.unwrap();
+    // Makers buy USDT at 0.9990 USDC (1 USDT for 999,000 micro USDC), at t = 1,000 to 1,019.
+    for maker in [1, 2, 3] {
+        fills_priced(&store, 3, maker, 20, 1_000_000, 999_000).await;
+    }
+    let r = overview(&store, None, None).await.unwrap().markouts;
+    let usdt = r.pairs.iter().find(|p| p.pair == "USDT/USDC").unwrap();
+    assert_eq!(usdt.source, "binance:1/USDCUSDT");
+    let at = |h: i64| usdt.stats.iter().find(|s| s.horizon_s == h).unwrap();
+    // At the fill (and 5s later) the reference is 1/1.0010; 5 minutes later every fill sees 1.0.
+    let early = (1.0 / 1.0010 - 0.999) / 0.999 * 1e4;
+    let late = (1.0 - 0.999) / 0.999 * 1e4;
+    assert!((at(0).bps.unwrap() - early).abs() < 1e-6, "{:?}", at(0));
+    assert!((at(300).bps.unwrap() - late).abs() < 1e-6, "{:?}", at(300));
+    assert!(at(300).bps.unwrap() > at(0).bps.unwrap() + 9.0, "the reference varies with time");
+    assert_eq!(at(0).skipped, 0);
+    assert_eq!(r.priced_fills, 60);
+}
+
+#[tokio::test]
+async fn stablecoin_pairs_never_feed_the_headline_curve_or_size_table() {
+    let store = empty_venue().await;
+    add_pair(&store, 4, "USD1").await;
+    add_pair(&store, 5, "PYUSD").await;
+    // WSOL: 3 makers, 40 fills each at 101 against 100.01: under water, so the headline may name it.
+    for maker in [1, 2, 3] {
+        fills_priced(&store, 2, maker, 40, 1_000_000_000, 101_000_000).await;
+    }
+    // USD1: 3 makers, 50 fills each, 1,000 USD1 for 999.80 USDC: 2 bps under $1. Larger than WSOL by far.
+    for maker in [1, 2, 3] {
+        fills_priced(&store, 4, maker, 50, 1_000_000_000, 999_800_000).await;
+    }
+    // PYUSD: one maker, so held back with a count.
+    fills_priced(&store, 5, 1, 5, 1_000_000_000, 1_000_000_000).await;
+
+    let o = overview(&store, None, None).await.unwrap();
+    let r = &o.markouts;
+    // Headline, curve, summary and size table cover WSOL only.
+    assert_eq!(r.priced_fills, 120);
+    assert!((r.notional - 12_120.0).abs() < 1e-6, "{}", r.notional);
+    assert!(r.overall.iter().all(|s| s.fills == 120));
+    assert_eq!(r.by_size.iter().map(|b| b.fills).sum::<usize>(), 120);
+    assert_eq!(r.underwater, vec!["WSOL/USDC".to_string()]);
+    assert!(r.pairs.iter().all(|p| p.pair == "WSOL/USDC"));
+    // USD1 gets its own row: no markouts, only the spread to $1.
+    assert_eq!(r.stablecoins.len(), 1);
+    let usd1 = &r.stablecoins[0];
+    assert_eq!((usd1.pair.as_str(), usd1.makers, usd1.fills), ("USD1/USDC", 3, 150));
+    assert!((usd1.spread_to_one_bps.unwrap() + 2.0).abs() < 1e-6, "{usd1:?}");
+    assert!(r.hidden.iter().any(|h| h.pair == "PYUSD/USDC" && h.fills == 5));
+    assert!(r.unpriced.is_empty());
+    // Latest fills carry markouts, so stablecoin fills stay out of it and are counted as left out.
+    assert!(o.fills.fills.iter().all(|f| f.pair == "WSOL/USDC"));
+    assert_eq!(o.fills.left_out, 155);
+}
+
+#[tokio::test]
+async fn stablecoin_pairs_follow_the_same_listing_and_delay_rules() {
+    let store = empty_venue().await;
+    add_pair(&store, 4, "USD1").await;
     // Two makers: listed, on the pair delay.
     for maker in [1, 2] {
-        fills_at_base(&store, 3, maker, 1_400, 300).await;
+        fills_at_base(&store, 4, maker, 1_400, 300).await;
     }
     let r = overview(&store, None, Some(DELAYS)).await.unwrap().markouts;
-    let usdt = &r.pairs[0];
-    assert_eq!((usdt.pair.as_str(), usdt.makers, usdt.pair_delay, usdt.through), ("USDT/USDC", 2, true, Some(1_500)));
-    assert_eq!(usdt.fills, 200);
+    let usd1 = &r.stablecoins[0];
+    assert_eq!((usd1.pair.as_str(), usd1.makers, usd1.pair_delay, usd1.through), ("USD1/USDC", 2, true, Some(1_500)));
+    assert_eq!(usd1.fills, 200);
 
     // One maker: held back with a count only.
     let store = empty_venue().await;
-    add_usdt_pair(&store).await;
-    fills_at_base(&store, 3, 1, 1_000, 40).await;
+    add_pair(&store, 4, "USD1").await;
+    fills_at_base(&store, 4, 1, 1_000, 40).await;
     let r = overview(&store, None, None).await.unwrap().markouts;
-    assert!(r.pairs.is_empty());
-    assert_eq!((r.hidden[0].pair.as_str(), r.hidden[0].fills), ("USDT/USDC", 40));
+    assert!(r.stablecoins.is_empty());
+    assert_eq!((r.hidden[0].pair.as_str(), r.hidden[0].fills), ("USD1/USDC", 40));
+}
+
+#[tokio::test]
+async fn eurc_joins_eurusdt_and_usdcusdt_at_each_second() {
+    let store = Store::open("sqlite::memory:").await.unwrap();
+    sqlx::query("INSERT INTO spots (id, name, mint, decimals) VALUES (0, 'USDC', 'mint0', 6)").execute(&store.pool).await.unwrap();
+    add_pair(&store, 6, "EURC").await;
+    // EURUSDT trades every 3 seconds, USDCUSDT every 7, on different seconds; both inside the 60s rule.
+    let eur: Vec<(i64, f64)> = (800..2_200).step_by(3).map(|t| (t, 1.0820)).collect();
+    let usdc: Vec<(i64, f64)> = (801..2_200).step_by(7).map(|t| (t, 1.0012)).collect();
+    store.save_prices("EURUSDT", (800, 2_200), &eur, eur.len()).await.unwrap();
+    store.save_prices("USDCUSDT", (800, 2_200), &usdc, usdc.len()).await.unwrap();
+    // Makers buy EURC at 1.0800 USDC.
+    for maker in [1, 2, 3] {
+        fills_priced(&store, 6, maker, 20, 1_000_000, 1_080_000).await;
+    }
+    let r = overview(&store, None, None).await.unwrap().markouts;
+    let eurc = r.pairs.iter().find(|p| p.pair == "EURC/USDC").unwrap();
+    assert_eq!(eurc.source, "binance:EURUSDT/USDCUSDT");
+    let expected = (1.0820 / 1.0012 - 1.08) / 1.08 * 1e4;
+    for s in &eurc.stats {
+        assert_eq!((s.fills, s.skipped), (60, 0), "{s:?}");
+        assert!((s.bps.unwrap() - expected).abs() < 1e-6, "{s:?}");
+    }
+
+    // With no EURUSDT history at all (never fetched), every horizon is skipped: the n/a on the live page.
+    let store = Store::open("sqlite::memory:").await.unwrap();
+    sqlx::query("INSERT INTO spots (id, name, mint, decimals) VALUES (0, 'USDC', 'mint0', 6)").execute(&store.pool).await.unwrap();
+    add_pair(&store, 6, "EURC").await;
+    store.save_prices("USDCUSDT", (800, 2_200), &usdc, usdc.len()).await.unwrap();
+    for maker in [1, 2, 3] {
+        fills_priced(&store, 6, maker, 20, 1_000_000, 1_080_000).await;
+    }
+    let r = overview(&store, None, None).await.unwrap().markouts;
+    assert!(r.pairs[0].stats.iter().all(|s| s.bps.is_none() && s.skipped == 60));
+}
+
+#[tokio::test]
+async fn latest_fills_show_the_newest_fills_each_pair_delay_allows() {
+    let store = empty_venue().await;
+    // WSOL: 3 makers, venue delay, newest fills at 1,790 to 1,799 (and some after the cutoff).
+    for maker in [1, 2, 3] {
+        fills_at(&store, 2, maker, 1_790, 15).await; // 1,790 to 1,804
+    }
+    // ORCA: 2 makers, pair delay, fills at 1,460 to 1,559.
+    for maker in [1, 2] {
+        fills_at(&store, 7, maker, 1_460, 100).await;
+    }
+    let f = overview(&store, None, Some(DELAYS)).await.unwrap().fills;
+    // Newest first, and the newest fill is the last one before the venue cutoff.
+    assert!(f.fills.windows(2).all(|w| w[0].ts >= w[1].ts));
+    assert_eq!(f.fills[0].ts, 1_799);
+    assert_eq!(f.fills.len(), 50);
+    let wsol: Vec<i64> = f.fills.iter().filter(|x| x.pair == "WSOL/USDC").map(|x| x.ts).collect();
+    let orca: Vec<i64> = f.fills.iter().filter(|x| x.pair == "ORCA/USDC").map(|x| x.ts).collect();
+    // All 30 WSOL fills before 1,800, then ORCA from 1,499 down: nothing newer than the pair cutoff.
+    assert_eq!(wsol.len(), 30);
+    assert!(wsol.iter().all(|&t| (1_790..1_800).contains(&t)));
+    assert_eq!(orca.len(), 20);
+    assert_eq!(orca[0], 1_499);
+    assert!(orca.iter().all(|&t| t < 1_500));
 }
 
 /// Like `fills_at`, for a 6 decimal base at 1.0 USDC per unit.
