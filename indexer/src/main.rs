@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use flint_indexer::decode::{decode_transaction, parse_rpc_json};
-use flint_indexer::export::{delays, run_cap, write_snapshot, ExportOptions, DAILY_DECODE_BUDGET, MAX_DECODES_PER_RUN, MAX_RPC_FAILURES_IN_A_ROW};
+use flint_indexer::export::{run_cap, window_start, write_snapshot, ExportOptions, DAILY_DECODE_BUDGET, DEFAULT_WINDOW_DAYS, MAX_DECODES_PER_RUN, MAX_RPC_FAILURES_IN_A_ROW};
 use flint_indexer::flint_api::{FlintApi, MAINNET_API, MAX_FILLS_PER_CALL};
 use flint_indexer::markouts::{HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S};
 use flint_indexer::report::{reference_for, venue_report, PRICE_LOOKBACK_S};
@@ -96,8 +96,9 @@ enum Cmd {
     Stats,
     /// Update the database incrementally, then write the static JSON snapshot.
     Export {
-        /// Rolling window shown by default on the static page, in days. Also how far back new pairs are listed.
-        #[arg(long, default_value_t = 30)]
+        /// Rolling window shown by default on the static page, in days. Also how far back
+        /// pairs are listed, and the decode backlog: queued swaps older than it are skipped.
+        #[arg(long, default_value_t = DEFAULT_WINDOW_DAYS)]
         days: u32,
         /// Output folder (replaced atomically).
         #[arg(long, default_value = "../web/public/data")]
@@ -241,7 +242,7 @@ async fn update(
         bail!("listing failed for {} of {} pairs: {}", failed.len(), targets.len(), failed.join(", "));
     }
     // New swaps since the last run first (newest first), then the backlog inside the visible window, oldest first.
-    let window_start = delays(now_us() / 1_000_000).venue_cutoff - days as i64 * 86_400;
+    let window_start = window_start(now_us() / 1_000_000, days);
     let plan = store.decode_plan(max_decode, Some(window_start * 1_000_000), MAX_ATTEMPTS).await?;
     run.fresh_planned = plan.fresh.len() as i64;
     run.fresh_left = plan.fresh_left;

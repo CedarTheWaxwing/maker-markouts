@@ -133,6 +133,10 @@ pub struct VenueReport {
     pub hidden: Vec<HiddenPair>,
     /// Notional weighted across every priced fill, all makers combined.
     pub overall: Vec<HorizonStat>,
+    /// `overall` without [`EX_PAIR`], combined the same way. `None` when
+    /// that pair has no scored fill in the window (not priced, or no fills),
+    /// so the page hides the line.
+    pub overall_ex_usdt: Option<Vec<HorizonStat>>,
     /// The same markouts split by fill size, across every priced fill. Only
     /// buckets with at least [`MIN_FILLS`] fills; the rest are counted in
     /// `size_buckets_hidden`.
@@ -294,9 +298,24 @@ fn stablecoin_rows(rows: &[FillRow], thin: &BTreeSet<String>, delays: Option<Del
     out
 }
 
+/// The pair left out of `overall_ex_usdt`, so readers can see the pooled
+/// figure without the stablecoin pair priced from 1/USDCUSDT.
+pub const EX_PAIR: &str = "USDT/USDC";
+
+/// `overall` without [`EX_PAIR`]: `None` unless that pair has a scored fill.
+pub fn overall_without(pair_stats: &[(String, Vec<HorizonStat>)], horizons: &[i64], pair: &str) -> Option<Vec<HorizonStat>> {
+    let scored = pair_stats.iter().any(|(l, s)| l == pair && s.iter().any(|h| h.bps.is_some()));
+    if !scored {
+        return None;
+    }
+    let rest: Vec<Vec<HorizonStat>> = pair_stats.iter().filter(|(l, _)| l != pair).map(|(_, s)| s.clone()).collect();
+    Some(combine(&rest, horizons))
+}
+
 struct Summary {
     pairs: Vec<PairReport>,
     overall: Vec<HorizonStat>,
+    overall_ex_usdt: Option<Vec<HorizonStat>>,
     by_size: Vec<SizeReport>,
 }
 
@@ -311,7 +330,7 @@ async fn summarize(
 ) -> Result<Summary> {
     let max_h = horizons.iter().copied().max().unwrap_or(0);
     let mut pairs = Vec::new();
-    let mut pair_stats: Vec<Vec<HorizonStat>> = Vec::new();
+    let mut pair_stats: Vec<(String, Vec<HorizonStat>)> = Vec::new();
     // Per size bucket: per pair stats, fill count, notional.
     let mut size_parts: Vec<(Vec<Vec<HorizonStat>>, usize, f64)> = vec![(Vec::new(), 0, 0.0); SIZE_BUCKETS.len()];
     for (label, rows) in group_by_pair(rows) {
@@ -331,7 +350,7 @@ async fn summarize(
             part.0.push(aggregate(&in_bucket, horizons, max_age_s, |t| reference.at(t)));
         }
         let stats = aggregate(&fills, horizons, max_age_s, |t| reference.at(t));
-        pair_stats.push(stats.clone());
+        pair_stats.push((label.clone(), stats.clone()));
         let pair_delay = delays.is_some() && slow.contains(&label);
         let makers = rows.iter().map(|f| f.maker_id).collect::<BTreeSet<_>>().len();
         pairs.push(PairReport {
@@ -347,7 +366,9 @@ async fn summarize(
         });
     }
     pairs.sort_by(|a, b| b.notional.total_cmp(&a.notional));
-    let overall = combine(&pair_stats, horizons);
+    let all: Vec<Vec<HorizonStat>> = pair_stats.iter().map(|(_, s)| s.clone()).collect();
+    let overall = combine(&all, horizons);
+    let overall_ex_usdt = overall_without(&pair_stats, horizons, EX_PAIR);
     let by_size = SIZE_BUCKETS
         .iter()
         .zip(size_parts)
@@ -360,7 +381,7 @@ async fn summarize(
             stats: combine(&parts, horizons),
         })
         .collect();
-    Ok(Summary { pairs, overall, by_size })
+    Ok(Summary { pairs, overall, overall_ex_usdt, by_size })
 }
 
 /// Markouts across every maker for fills at or after `since`, optionally for one pair.
@@ -402,6 +423,7 @@ pub async fn venue_report(
         unpriced: p.unpriced,
         hidden,
         overall: s.overall,
+        overall_ex_usdt: s.overall_ex_usdt,
         by_size,
         size_buckets_hidden,
         underwater,
@@ -716,6 +738,30 @@ mod tests {
         ];
         assert_eq!(callouts(&pairs, Callout::Under), vec!["WIF/USDC".to_string()]);
         assert_eq!(callouts(&pairs, Callout::Over), vec!["BOME/USDC".to_string()]);
+    }
+
+    #[test]
+    fn the_ex_usdt_figure_pools_every_other_pair_and_needs_usdt_priced() {
+        let h = [0, 300];
+        let wsol = vec![stat(0, 4.0, 50), stat(300, 2.0, 50)];
+        let orca = vec![stat(0, 8.0, 50), stat(300, -2.0, 50)];
+        let usdt = vec![stat(0, -0.02, 500), stat(300, -0.01, 500)];
+        let with = vec![("WSOL/USDC".to_string(), wsol.clone()), ("USDT/USDC".to_string(), usdt), ("ORCA/USDC".to_string(), orca.clone())];
+        // The same combine the overall figure uses, over the other pairs.
+        let ex = overall_without(&with, &h, EX_PAIR).unwrap();
+        let expected = combine(&[wsol.clone(), orca.clone()], &h);
+        assert_eq!(ex.iter().map(|s| s.bps).collect::<Vec<_>>(), expected.iter().map(|s| s.bps).collect::<Vec<_>>());
+        assert_eq!(ex[0].bps, Some(6.0));
+        assert_eq!(ex[1].bps, Some(0.0));
+        assert_eq!(ex[0].fills, 100);
+        // No USDT/USDC in the window: hidden.
+        let without = vec![("WSOL/USDC".to_string(), wsol), ("ORCA/USDC".to_string(), orca)];
+        assert!(overall_without(&without, &h, EX_PAIR).is_none());
+        // USDT/USDC with fills but no price in reach: hidden too.
+        let unscored = vec![HorizonStat { horizon_s: 0, bps: None, mean_bps: None, fills: 0, notional: 0.0, skipped: 5 }];
+        let mut no_price = with.clone();
+        no_price[1].1 = unscored;
+        assert!(overall_without(&no_price, &h, EX_PAIR).is_none());
     }
 
     fn bucket(label: &str, bps_5m: f64, fills: usize) -> SizeReport {

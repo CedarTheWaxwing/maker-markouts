@@ -8,7 +8,7 @@ Where the price went after Flint Spot market maker fills, pooled across every ma
 
 **Headline:** the page writes it from the current data, for example "Across all makers on Flint, fills keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 5m." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
 
-**Data:** the hosted page is a static snapshot refreshed every 30 minutes. Venue wide figures run about an hour behind; fills on pairs traded by fewer than 3 makers run 24 hours behind, in every figure. It shows the last 30 days by default; an "All history" toggle appears once more than 30 days have been collected. Flint's own API keeps about 30 days, so the collected history grows past what Flint offers.
+**Data:** the hosted page is a static snapshot refreshed every 30 minutes. Venue wide figures run about an hour behind; fills on pairs traded by fewer than 3 makers run 24 hours behind, in every figure. It shows the last 14 days by default; an "All history" toggle appears once more than 14 days have been collected. Only swaps inside the 14 day window are decoded, so the backlog drops anything older.
 
 Built as a portfolio piece for the Flint Labs full stack engineer role. **Not affiliated with Flint Labs.**
 
@@ -100,7 +100,7 @@ cd ../web
 $env:VITE_DATA_MODE = "static"; npm run build    # dist/ is the whole site
 ```
 
-Output: `meta.json`, then per window (`30d`, `all`): `overview.json` (venue wide markouts, size buckets, by pair, held back groups, latest fills) and `coverage.json`. The snapshot is built from a trimmed copy of the database: only fills older than `VENUE_DELAY_MINUTES` (60), with fills on pairs traded by fewer than 3 makers held to `PAIR_DELAY_HOURS` (24), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
+Output: `meta.json`, then per window (`14d`, `all`): `overview.json` (venue wide markouts, size buckets, by pair, held back groups, latest fills) and `coverage.json`. The snapshot is built from a trimmed copy of the database: only fills older than `VENUE_DELAY_MINUTES` (60), with fills on pairs traded by fewer than 3 makers held to `PAIR_DELAY_HOURS` (24), and no maker wallet addresses. Numbers are rounded to 6 significant digits, no file may exceed 2 MB, and the folder is replaced only after every file is written. Useful flags: `--pairs ORCA/USDC,WSOL/USDC` to index a few pairs, `--no-index` to export the database as it is, `--max-decode` to cap one run.
 
 ### Refresh every 30 minutes on GitHub Actions and Cloudflare Pages (free)
 

@@ -5,7 +5,8 @@
 # decoding takes every swap listed since the last run first, newest first (the
 # decode cursor in the database), then spends what is left of
 # MAX_DECODES_PER_RUN (600, set in indexer/src/export.rs) on the backlog,
-# oldest first. The backlog gets nothing until every new swap is done. Writes
+# oldest first, inside the 14 day window (older swaps are
+# dropped). The backlog gets nothing until every new swap is done. Writes
 # are keyed on signature, so a retried run adds no duplicate fills. Each run's
 # counts go to the job summary, the decode_runs table and meta.json ("runs").
 #
@@ -139,7 +140,7 @@ jobs:
         run: >
           cargo run --release --bin flint-indexer --
           --db "sqlite://${{ github.workspace }}/state/flint.db"
-          export --days 30 --out ../web/public/data --rps 3
+          export --days 14 --out ../web/public/data --rps 3
           ${{ env.UI_ONLY == 'true' && '--no-index' || '' }}
 
       # Saved even when the export failed: writes are idempotent, so partial

@@ -77,6 +77,8 @@ export type VenueReport = {
   /** Single maker pairs, held back from the tables. Priced ones still count in `overall` and `by_size`. */
   hidden: HiddenPair[]
   overall: HorizonStat[]
+  /** `overall` without USDT/USDC, combined the same way. Null when USDT/USDC has no scored fill in the window. */
+  overall_ex_usdt: HorizonStat[] | null
   /** Size buckets with 30+ fills only. */
   by_size: SizeReport[]
   /** Buckets with 1 to 29 fills, left out of `by_size`. */
@@ -204,8 +206,8 @@ export type RunStats = {
   stopped_early: boolean
 }
 
-// Static mode reads one window folder at a time (`30d` or `all`).
-let windowKey = '30d'
+// Static mode reads one window folder at a time (`14d` or `all`).
+let windowKey = '14d'
 export const setDataWindow = (key: string) => {
   windowKey = key
 }

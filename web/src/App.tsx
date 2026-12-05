@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, DATA_MODE, setDataWindow, type Coverage, type HorizonStat, type Meta, type Overview, type StablecoinPair, type VenueReport } from './api'
 import { bps, count, dateRange, freshness, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
-import { curveGap, findings, HEADLINE_HORIZON } from './insights'
+import { curveGap, exUsdtLine, findings, HEADLINE_HORIZON, sizeCaption } from './insights'
 import { AUTHOR } from './site'
 import { LiveFeed } from './LiveFeed'
 import { MarkoutCurve } from './MarkoutCurve'
@@ -187,6 +187,7 @@ function VenueView({ overview }: { overview: Overview }) {
   const spread = report.overall.find((s) => s.horizon_s === 0)?.bps ?? null
   const later = report.overall.find((s) => s.horizon_s === HEADLINE_HORIZON)?.bps ?? null
   const gap = curveGap(report)
+  const exUsdt = exUsdtLine(report)
   // Pairs whose fills feed the figures below: listed and held back priced pairs, not stablecoin pairs.
   const pricedPairs = report.pairs.length + report.hidden.filter((h) => !h.stablecoin).length
 
@@ -220,6 +221,7 @@ function VenueView({ overview }: { overview: Overview }) {
           `Too few of them have a reference trade within 60 seconds to score at ${horizonLabel(HEADLINE_HORIZON)}.`
         )}
       </p>
+      {exUsdt && <p className="note ex-usdt">{exUsdt}</p>}
 
       <MarkoutCurve stats={report.overall} />
       {gap && <p className="note curve-note">{gap}</p>}
@@ -585,8 +587,7 @@ function SizeTable({ report }: { report: VenueReport }) {
         </p>
       )}
       <p className="note">
-        All makers, notional weighted, priced pairs only. Larger fills that give back more after the fill point to
-        better informed takers. Grey: fewer than {MIN_FILLS} fills at that horizon.
+        {sizeCaption(report)} Grey: fewer than {MIN_FILLS} fills at that horizon.
       </p>
     </section>
   )

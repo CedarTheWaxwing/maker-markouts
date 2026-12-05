@@ -9,7 +9,7 @@
 export const HEADLINE_HORIZON = 300
 
 import type { HorizonStat, VenueReport } from './api'
-import { bps, horizonLabel, MIN_FILLS } from './format'
+import { bps, horizonLabel, MIN_FILLS } from './format.ts'
 
 /** Horizon used to compare fill sizes. */
 const SIZE_HORIZON = HEADLINE_HORIZON
@@ -128,4 +128,31 @@ export function curveGap(r: VenueReport): string | null {
   if (verdict === 'larger_better' && w > m)
     return `At ${when} the notional weighted line (${bps(w)} bps) sits above the average fill (${bps(m)}): larger fills did better than small ones here.`
   return `At ${when} the average fill is at ${bps(m)} bps and the notional weighted line at ${bps(w)} bps.`
+}
+
+/**
+ * The caption under the fill size table. It says larger fills give back more only on the rule the
+ * narrative uses (indexer/src/report.rs `size_story`: the largest shown bucket at least 2 bps below
+ * the smallest at 5m). Otherwise it describes the table and makes no claim.
+ */
+export function sizeCaption(r: VenueReport): string {
+  const base = 'All makers, notional weighted, priced pairs only.'
+  const story = r.size_story
+  if (story?.verdict === 'larger_worse')
+    return `${base} Larger fills give back more here: ${sizePhrase(story.largest)} are at ${bps(story.largest_bps)} bps at ${horizonLabel(SIZE_HORIZON)}, against ${bps(story.smallest_bps)} for ${sizePhrase(story.smallest)}, which points to better informed takers.`
+  return `${base} Each row pools the fills in that size range.`
+}
+
+/**
+ * "Excluding USDT/USDC: +x bps at the fill, +y bps at 5m", from the indexer's `overall_ex_usdt`
+ * (the All makers figures without that pair, combined the same way). Null when USDT/USDC isn't
+ * priced in the window, or either figure is missing.
+ */
+export function exUsdtLine(r: VenueReport): string | null {
+  const ex = r.overall_ex_usdt
+  if (!ex) return null
+  const start = at(ex, 0)?.bps ?? null
+  const later = at(ex, HEADLINE_HORIZON)?.bps ?? null
+  if (start === null || later === null) return null
+  return `Excluding USDT/USDC: ${bps(start)} bps at the fill, ${bps(later)} bps at ${horizonLabel(HEADLINE_HORIZON)}`
 }

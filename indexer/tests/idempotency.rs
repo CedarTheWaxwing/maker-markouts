@@ -3,6 +3,7 @@
 
 use flint_indexer::decode::{decode_transaction, parse_rpc_json};
 use flint_indexer::flint_api::{Decimal, FillEvent, Timestamp};
+use flint_indexer::export::{window_start, DEFAULT_WINDOW_DAYS};
 use flint_indexer::store::Store;
 
 const FIXTURES: &[&str] = &["single_spot2_takerbuy", "multi_spot2_takersell", "multi_spot5_takerbuy", "cross_popcat_wsol"];
@@ -260,4 +261,31 @@ async fn planned_decodes_are_summed_over_the_last_day() {
     // A day before t = 96,000 is t = 9,600: the run at 1,000 no longer counts.
     assert_eq!(store.planned_since(96_000 - 86_400).await.unwrap(), 1_200);
     assert_eq!(store.planned_since(200_000).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn swaps_older_than_the_14_day_window_drop_out_of_the_backlog() {
+    let store = memory_store().await;
+    let now: i64 = 2_000_000_000;
+    let start = window_start(now, DEFAULT_WINDOW_DAYS);
+    let us = |s: i64| (s * 1_000_000) as u64;
+    store
+        .enqueue_page(
+            "WSOL/USDC",
+            &[
+                api_fill("day_13", us(start + 86_400)),
+                api_fill("at_start", us(start)),
+                api_fill("just_before", us(start - 1)),
+                api_fill("day_15", us(start - 86_400)),
+            ],
+        )
+        .await
+        .unwrap();
+    // Everything queued so far is backlog.
+    store.init_decode_cursor().await.unwrap();
+    let plan = store.decode_plan(100, Some(start * 1_000_000), 5).await.unwrap();
+    assert!(plan.fresh.is_empty());
+    assert_eq!(plan.backlog, vec!["at_start", "day_13"]);
+    // Pending counts the same window, so the dropped swaps aren't reported as backlog either.
+    assert_eq!(store.pending_since(start * 1_000_000).await.unwrap(), 2);
 }

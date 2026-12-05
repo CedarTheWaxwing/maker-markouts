@@ -9,7 +9,7 @@
 //! <window>/coverage.json     same as GET /api/coverage
 //! ```
 //!
-//! `<window>` is `30d` (rolling, configurable) and `all`. Output is written to a
+//! `<window>` is `14d` (rolling, [`DEFAULT_WINDOW_DAYS`], configurable) and `all`. Output is written to a
 //! temporary folder first and swapped in only when every file succeeded.
 //!
 //! Privacy: the snapshot is built from a trimmed copy of the database holding
@@ -37,6 +37,17 @@ pub const VENUE_DELAY_MINUTES: i64 = 60;
 /// only once they are this many hours old, in every figure.
 pub const PAIR_DELAY_HOURS: i64 = 24;
 
+/// Length of the rolling window the page shows by default, in days. The
+/// decode backlog uses the same window: queued swaps older than its start are
+/// never planned, so they drop out of the backlog (see [`window_start`]).
+pub const DEFAULT_WINDOW_DAYS: u32 = 14;
+
+/// Start of the rolling window (unix seconds): `days` before the venue cutoff.
+/// The snapshot's rolling window and the decode backlog both start here.
+pub fn window_start(now: i64, days: u32) -> i64 {
+    delays(now).venue_cutoff - days as i64 * 86_400
+}
+
 /// Most transactions one scheduled run decodes (new swaps plus backlog).
 /// Sized for the Helius free plan (1M credits a month, 1 credit per
 /// getTransaction): 48 runs a day for 30 days at the full cap is 864,000
@@ -44,6 +55,13 @@ pub const PAIR_DELAY_HOURS: i64 = 24;
 /// `--rps 3` a full run of RPC calls takes about 4 minutes, well inside the
 /// 30 minute schedule. Override with `--max-decode` or `MAX_DECODES_PER_RUN`.
 pub const MAX_DECODES_PER_RUN: i64 = 600;
+
+/// Build fails if the cap outgrows the Helius free plan: 1M credits a month,
+/// 1 per getTransaction plus 10 per run for the maker account refresh, 48 runs
+/// a day, 31 day month. 600 gives 907,680; 690 would give 1,041,600, over the
+/// plan before any retry, so the cap stays at 600.
+const _: () = assert!((MAX_DECODES_PER_RUN + 10) * 48 * 31 <= 1_000_000);
+const _: () = assert!(DAILY_DECODE_BUDGET * 31 <= 1_000_000);
 
 /// A run stops decoding after this many RPC failures in a row (each already
 /// retried with backoff), so an outage or a rate limit doesn't burn the run.
@@ -257,7 +275,7 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
     let end = d.venue_cutoff;
     let rolling_key = format!("{}d", opts.days);
     let windows = [
-        (rolling_key.clone(), if opts.days == 1 { "Last day".to_string() } else { format!("Last {} days", opts.days) }, Some(end - opts.days as i64 * 86_400)),
+        (rolling_key.clone(), if opts.days == 1 { "Last day".to_string() } else { format!("Last {} days", opts.days) }, Some(window_start(opts.now, opts.days))),
         ("all".to_string(), "All history".to_string(), None),
     ];
 
@@ -328,6 +346,14 @@ pub fn iso_utc(ts: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_window_is_14_days_back_from_the_venue_cutoff() {
+        assert_eq!(DEFAULT_WINDOW_DAYS, 14);
+        let now = 2_000_000_000;
+        assert_eq!(window_start(now, DEFAULT_WINDOW_DAYS), now - VENUE_DELAY_MINUTES * 60 - 14 * 86_400);
+    }
+
 
     #[test]
     fn the_daily_budget_cuts_the_run_cap() {
