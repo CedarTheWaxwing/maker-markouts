@@ -4,6 +4,11 @@
 //! For pairs Binance only lists against USDT, the USDC price is the USDT
 //! price divided by USDC/USDT at the same second (USDT has traded about
 //! 12 bps away from USDC, which would bias every markout otherwise).
+//!
+//! Dollar stablecoins quoted in USDC (USDT, USD1, PYUSD, USDE, USDG) use a
+//! fixed 1.0 peg reference: Binance has no USDC market for most of them, and
+//! the peg is what a maker on these pairs is quoting around. EURC/USDC uses
+//! Binance EURUSDT converted with USDCUSDT.
 
 use std::time::Duration;
 
@@ -20,9 +25,14 @@ pub enum PriceSource {
     Direct(&'static str),
     /// A Binance USDT market, converted with USDCUSDT.
     ViaUsdt(&'static str),
+    /// A fixed 1.0 USDC reference, for dollar stablecoins.
+    Peg,
 }
 
 pub const USDC_USDT: &str = "USDCUSDT";
+
+/// Source label for pairs on the fixed 1.0 peg reference.
+pub const PEG_LABEL: &str = "peg:1.0";
 
 impl PriceSource {
     pub fn for_pair(label: &str) -> Option<Self> {
@@ -33,6 +43,8 @@ impl PriceSource {
             "BOME/USDC" => Self::ViaUsdt("BOMEUSDT"),
             "RENDER/USDC" => Self::ViaUsdt("RENDERUSDT"),
             "PUMP/USDC" => Self::ViaUsdt("PUMPUSDT"),
+            "EURC/USDC" => Self::ViaUsdt("EURUSDT"),
+            "USDT/USDC" | "USD1/USDC" | "PYUSD/USDC" | "USDE/USDC" | "USDG/USDC" => Self::Peg,
             _ => return None,
         })
     }
@@ -42,6 +54,7 @@ impl PriceSource {
         match self {
             Self::Direct(s) => vec![s],
             Self::ViaUsdt(s) => vec![s, USDC_USDT],
+            Self::Peg => vec![],
         }
     }
 
@@ -50,6 +63,7 @@ impl PriceSource {
         match self {
             Self::Direct(s) => format!("binance:{s}"),
             Self::ViaUsdt(s) => format!("binance:{s}/{USDC_USDT}"),
+            Self::Peg => PEG_LABEL.to_string(),
         }
     }
 }
@@ -192,10 +206,12 @@ impl Series {
     }
 }
 
-/// A pair's reference price: one series, or a USDT series over USDCUSDT.
+/// A pair's reference price: one series, a USDT series over USDCUSDT, or a fixed price.
 pub enum Reference {
     Direct(Series),
     Ratio(Series, Series),
+    /// The same price at every second, never stale.
+    Fixed(f64),
 }
 
 impl Reference {
@@ -207,6 +223,7 @@ impl Reference {
                 let (b, age_b) = den.at(t)?;
                 (b > 0.0).then(|| (a / b, age_a.max(age_b)))
             }
+            Self::Fixed(p) => Some((*p, 0)),
         }
     }
 }
@@ -259,5 +276,22 @@ mod tests {
         assert_eq!(PriceSource::for_pair("WSOL/USDC").unwrap().symbols(), vec!["SOLUSDC"]);
         assert_eq!(PriceSource::for_pair("ORCA/USDC").unwrap().label(), "binance:ORCAUSDT/USDCUSDT");
         assert!(PriceSource::for_pair("QQQX/USDC").is_none());
+    }
+
+    #[test]
+    fn stablecoins_use_the_peg_and_eurc_uses_eurusdt() {
+        for pair in ["USDT/USDC", "USD1/USDC", "PYUSD/USDC", "USDE/USDC", "USDG/USDC"] {
+            let s = PriceSource::for_pair(pair).unwrap();
+            assert_eq!(s, PriceSource::Peg, "{pair}");
+            assert!(s.symbols().is_empty());
+            assert_eq!(s.label(), "peg:1.0");
+        }
+        let eurc = PriceSource::for_pair("EURC/USDC").unwrap();
+        assert_eq!(eurc.symbols(), vec!["EURUSDT", "USDCUSDT"]);
+        assert_eq!(eurc.label(), "binance:EURUSDT/USDCUSDT");
+        for pair in ["QQQX/USDC", "POPCAT/USDC", "SKR/USDC", "ME/USDC", "GRASS/USDC"] {
+            assert!(PriceSource::for_pair(pair).is_none(), "{pair}");
+        }
+        assert_eq!(Reference::Fixed(1.0).at(123), Some((1.0, 0)));
     }
 }

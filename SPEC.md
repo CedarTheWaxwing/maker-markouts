@@ -42,8 +42,10 @@ Not affiliated with Flint Labs.
 | BOME/USDC | BOMEUSDT / USDCUSDT | 16k |
 | RENDER/USDC | RENDERUSDT / USDCUSDT | 19k |
 | PUMP/USDC | PUMPUSDT / USDCUSDT | 78k |
+| EURC/USDC | EURUSDT / USDCUSDT | (added 2026-12-04) |
+| USDT/USDC, USD1/USDC, PYUSD/USDC, USDE/USDC, USDG/USDC | fixed 1.0 peg (`peg:1.0`, shown as "peg ref") | none needed |
 
-Not priced: POPCAT and SKR (no Binance market), ME (Binance USDC and USDT markets disagree, 0.057 against 0.036), stablecoin pairs, tokenized stocks.
+Not priced: POPCAT and SKR (no Binance market), ME (Binance USDC and USDT markets disagree, 0.057 against 0.036), GRASS, tokenized stocks (QQQX). Peg pairs follow the same listing and delay rules as every other pair.
 
 Fills in the 24h to 2026-11-24, by pair (Flint API): USD1/USDC 1000+, USDT/USDC 979, SKR 813, QQQX 802, ORCA 442, EURC 269, PYUSD 226, BOME 148, WIF 125, RENDER 102, ME 93, POPCAT 91, USDE 86, WSOL 61. 30 of 231 pairs traded. Most volume is stablecoins and pairs without a free price source, so v1 covers a minority of fills; the coverage line must say that.
 
@@ -59,6 +61,7 @@ For a maker fill at price `p`, notional `n`, maker side `s` (+1 bought, minus 1 
 * `m(t)` is the last Binance trade in the latest second at or before `t` (not a true mid; say so in the README)
 * USDT markets are converted to USDC: `m(t) = PAIRUSDT(t) / USDCUSDT(t)`. USDT traded about 12 bps above USDC on 2026-11-24, which would otherwise shift every markout.
 * A reference price older than `max_age` (default 60s) at lookup time is not used; the fill is counted as skipped for that horizon.
+* Dollar stablecoins against USDC use `m(t) = 1.0` at every second (never stale). EURC uses `EURUSDT(t) / USDCUSDT(t)`.
 * Fill time is the block time (1 second resolution).
 * Fill price is `quote / base` from atoms and spot decimals.
 
@@ -176,6 +179,10 @@ Built (day 5):
 | 2026-12-04 | The pair delay applies to a slow pair's fills in every figure (pooled headline, curve, size table, latest fills, counts), not only its own row | Otherwise the pooled totals minus the listed pairs give the slow pairs an hour behind, and a maker on a 2 maker pair subtracts its own fills from that |
 | 2026-12-04 | Decode new swaps first (decode cursor), then the backlog oldest first inside the visible window; `MAX_DECODES_PER_RUN` = 600 | Keeps the page near live while the backlog drains; 48 runs a day at 600 stays under the Helius free plan's 1M credits a month |
 | 2026-12-04 | Snapshot every 30 minutes on the existing GitHub Actions workflow (cron `7,37 * * * *`) | Repo is public, so standard runners are free; minimum schedule interval is 5 minutes |
+| 2026-12-04 | The headline names a pair (winning or losing) only with 3+ distinct makers and 30+ fills in the window (`guard::may_name`) | With 2 makers, naming the pair tells each maker how the other did; the headline had called a 2 maker, 63 fill WSOL pair underwater |
+| 2026-12-04 | Price USDT, USD1, PYUSD, USDE and USDG against USDC with a fixed 1.0 peg, EURC with EURUSDT / USDCUSDT | Stablecoin pairs carry most of the volume; the peg is what makers quote around and needs no feed |
+| 2026-12-04 | Headline and All makers summary both quote the fill and 5m; fill size buckets under 30 fills are dropped from the export and counted | The two places gave different numbers; a bucket under 30 fills can be one or two makers' fills |
+| 2026-12-04 | One date window per view (`coverage.window`): the oldest listed swap in the window, or an older published fill if one exists, to the venue cutoff | Collection, decode coverage and the priced range each showed their own start date |
 | 2026-11-24 | Rust build output and local DB on `D:\dev\flint-markouts\` (`target`, `data`) | `C:` is nearly full. (Briefly used `F:`, which turned out to be a network share; SQLite in WAL mode isn't safe there and builds were 5x slower.) |
 ## 12. Build log
 
@@ -358,3 +365,14 @@ Newest at the bottom. One entry per working session: what was done, what was lea
 * Schedule: `.github/workflows/snapshot.yml` runs at `7,37 * * * *` (was `0 6 * * *`), job timeout 45 minutes (was 120), `--max-decode` dropped from the workflow so the 600 default applies. Data runs already queue behind each other in one concurrency group. The repo is public, so standard runners cost nothing; GitHub may delay scheduled runs under load and disables schedules after 60 days without repo activity. Cloudflare Pages lists 500 builds a month on the free plan and doesn't say whether direct uploads count; 30 minute deploys are about 1,440 a month.
 * Tests (55 pass): `guard` slow pair rule; `tests/overview.rs` venue cutoff, 2 maker pair held to the pair cutoff in every figure and in coverage, a pair moving from 2 to 3 makers, a second maker seen only inside the pair delay; `tests/idempotency.rs` new swaps before backlog, the per run cap across both, the cursor never moving back, a failed new swap retried as backlog, and two overlapping runs of the same batch giving the same fill count; `rpc` transient error rule. Clippy clean, web typecheck clean.
 * Not done here: no run against real data and no browser check. C: was full during the session, so builds and test output went to `D:/dev/flint-markouts/target` as section 11 says.
+
+### 2026-12-04 (cleanup after near live)
+
+* Headline pair rule: each pair row carries `nameable` (`guard::may_name`: 3+ distinct makers and 30+ fills, `MIN_MAKERS_TO_NAME` and `MIN_FILLS_TO_NAME`). The report's `underwater` list holds nameable pairs below zero at every horizon with 30+ fills behind each; `web/src/insights.ts` names only those. When none qualify the headline uses only the all makers curve and fill size figures. The "WSOL is underwater at every horizon" sentence (2 makers, 63 fills) is gone.
+* Stablecoin pricing: `PriceSource::Peg` (label `peg:1.0`, no Binance symbols, `Reference::Fixed(1.0)`) for USDT/USDC, USD1/USDC, PYUSD/USDC, USDE/USDC and USDG/USDC. EURC/USDC is `ViaUsdt("EURUSDT")`. The Binance ref column shows "peg ref" with a tooltip. QQQX, POPCAT, SKR, ME and GRASS stay unpriced. Peg pairs go through the same 2 maker listing rule and 3 maker delay rule as every other pair, and their fills now count in the pooled curve and size table.
+* Horizons: the headline and the All makers summary both quote the fill and 5m (`HEADLINE_HORIZON` = 300 in `insights.ts`, also used for the size comparison), so the numbers match.
+* Fill size table: `by_size` keeps only buckets with 30+ fills; `size_buckets_hidden` counts buckets with 1 to 29. The page adds "<n> bucket(s) hidden, under 30 fills." under the table. The pooled curve still covers every priced fill.
+* One date window: `coverage.json` (and `/api/coverage`) carries `window: { start, end }` (`report::data_window`). Start is the oldest listed swap in the window, or an older published fill if one exists, which can't happen today since fills come from listed swaps; end is the venue cutoff, or the newest swap or fill without delays. The page states it once near the top: "Window: <start> to <end> (UTC). Collection, decoding and every figure below start on the same date." The All makers summary and the coverage sentence no longer carry their own dates, and `collecting_since` is gone from `meta.json` and the snapshot line.
+* Data through: said once, on the same top line (venue time plus the time for pairs with fewer than 3 makers). By pair repeats it, with the per row column, only when its rows have different cutoffs; that note therefore only says "3 or more makers" when such a pair is listed. The lines under the summary, size table, latest fills and held back list are gone.
+* Tests (62 pass): `guard` naming rule (2 maker pair never named, 3 maker pair under 30 fills never named); `prices` peg and EURC sources; `tests/overview.rs` headline naming end to end, peg markouts against 1.0 with no price series, peg pairs on the listing and delay rules, small size buckets hidden and counted, and one date window shared by coverage and the priced figures. Clippy clean, web typecheck and lint clean (one existing LiveFeed warning).
+* Not done here: no run against real data and no browser check. EURUSDT prices are fetched on the next scheduled run.

@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api, DATA_MODE, setDataWindow, type Coverage, type HorizonStat, type Meta, type Overview, type VenueReport } from './api'
-import { bps, count, dateRange, shortDate, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
-import { curveGap, findings } from './insights'
+import { bps, count, dateRange, timeAgo, fillTime, horizonLabel, MIN_FILLS, pctDecoded, price, throughTime, tone, usd } from './format'
+import { curveGap, findings, HEADLINE_HORIZON } from './insights'
 import { AUTHOR } from './site'
 import { LiveFeed } from './LiveFeed'
 import { MarkoutCurve } from './MarkoutCurve'
 import { ThemeToggle } from './ThemeToggle'
 import { applyTheme, readStoredTheme, type Theme } from './theme'
-
-const HEADLINE_HORIZON = 60
 
 /** The pair rule, as in indexer/src/guard.rs: a pair is listed once this many distinct makers traded it. */
 const MIN_PAIR_MAKERS = 2
@@ -18,21 +16,29 @@ const VENUE_DELAY_MAKERS = 3
 
 /**
  * "Data through Dec 4, 14:37 UTC; pairs traded by fewer than 3 makers through Dec 3, 15:37 UTC."
- * Null in the local API, which has no delay. `slowToo` adds the pair delay clause, for sections that
- * pool fills from every pair.
+ * Null in the local API, which has no delay. Shown once, at the top of the page.
  */
-function throughLine(venue: number | null, pair: number | null, slowToo = true): string | null {
+function throughLine(venue: number | null, pair: number | null): string | null {
   if (venue === null) return null
-  const tail =
-    slowToo && pair !== null
-      ? `; pairs traded by fewer than ${VENUE_DELAY_MAKERS} makers through ${throughTime(pair)} UTC`
-      : ''
+  const tail = pair !== null ? `; pairs traded by fewer than ${VENUE_DELAY_MAKERS} makers through ${throughTime(pair)} UTC` : ''
   return `Data through ${throughTime(venue)} UTC${tail}.`
 }
 
-function Through({ venue, pair }: { venue: number | null; pair: number | null }) {
-  const line = throughLine(venue, pair)
-  return line ? <p className="note through">{line}</p> : null
+/**
+ * The one date range for collection, decode coverage and the priced figures, plus the
+ * "Data through" times. Said once, near the top, for both the static snapshot and the local API.
+ */
+function WindowLine({ coverage, overview }: { coverage: Coverage | null; overview: Overview | null }) {
+  const w = coverage?.window
+  const through = overview ? throughLine(overview.markouts.venue_through, overview.markouts.pair_through) : null
+  if (!w && !through) return null
+  return (
+    <p className="window-line">
+      {w && `Window: ${dateRange(w.start, w.end)} (UTC). Collection, decoding and every figure below start on the same date.`}
+      {w && through && ' '}
+      {through}
+    </p>
+  )
 }
 
 /** Old links looked like ?maker=9. There are no maker pages now, so drop the parameter and show the overview. */
@@ -129,6 +135,7 @@ export default function App() {
         {DATA_MODE === 'static' && meta && range && (
           <SnapshotBar meta={meta} range={range} onRange={changeRange} coverage={coverage} />
         )}
+        <WindowLine coverage={coverage} overview={overview} />
       </header>
 
       {error && (
@@ -163,21 +170,17 @@ const REVEAL_CAP_MS = 2500
 /** The web fonts from index.html; text reflows when each one swaps in. */
 const FONTS = ['400 1em Geist', '600 1em Geist', '400 1em "Geist Mono"', '500 1em "Space Grotesk"']
 
-/** "42% of swaps decoded for Nov 3 to Nov 24." for the window being shown. */
+/** "42% of swaps in this window decoded." The window's dates are stated once, at the top. */
 function coverageSentence(c: Coverage['indexing']): string | null {
   if (c.listed <= 0) return null
-  const range = dateRange(
-    c.oldest_us === null ? null : Math.floor(c.oldest_us / 1e6),
-    c.newest_us === null ? null : Math.floor(c.newest_us / 1e6),
-  )
-  return `${pctDecoded(c.decoded, c.listed)}% of swaps decoded${range && ` for ${range}`}.`
+  return `${pctDecoded(c.decoded, c.listed)}% of swaps in this window decoded.`
 }
 
 function VenueView({ overview }: { overview: Overview }) {
   const report = overview.markouts
   const fills = overview.fills
   const spread = report.overall.find((s) => s.horizon_s === 0)?.bps ?? null
-  const minute = report.overall.find((s) => s.horizon_s === HEADLINE_HORIZON)?.bps ?? null
+  const later = report.overall.find((s) => s.horizon_s === HEADLINE_HORIZON)?.bps ?? null
   const gap = curveGap(report)
   const pricedPairs = report.pairs.length + report.hidden.length
 
@@ -192,28 +195,25 @@ function VenueView({ overview }: { overview: Overview }) {
         {report.priced_fills > 0 ? (
           <>
             {count(report.priced_fills)} priced fills worth {usd(report.notional)} on {pricedPairs}{' '}
-            {pricedPairs === 1 ? 'pair' : 'pairs'}, {dateRange(report.first_ts, report.last_ts)} (UTC), from{' '}
-            {count(report.makers)} {report.makers === 1 ? 'maker' : 'makers'}.{' '}
+            {pricedPairs === 1 ? 'pair' : 'pairs'} from {count(report.makers)} {report.makers === 1 ? 'maker' : 'makers'}.{' '}
           </>
         ) : (
           <>
-            {count(report.fills)} fills in this window, {dateRange(report.first_ts, report.last_ts)} (UTC), from{' '}
-            {count(report.makers)} {report.makers === 1 ? 'maker' : 'makers'}.{' '}
+            {count(report.fills)} fills in this window from {count(report.makers)}{' '}
+            {report.makers === 1 ? 'maker' : 'makers'}.{' '}
           </>
         )}
-        {spread !== null && minute !== null ? (
+        {spread !== null && later !== null ? (
           <>
             Captured <strong className={tone(spread)}>{bps(spread)} bps</strong> at the fill and{' '}
-            <strong className={tone(minute)}>{bps(minute)} bps</strong> a minute later.
+            <strong className={tone(later)}>{bps(later)} bps</strong> at {horizonLabel(HEADLINE_HORIZON)}.
           </>
         ) : report.priced_fills === 0 ? (
           'None of them is on a pair with a Binance reference price yet, so there is nothing to score.'
         ) : (
-          'Too few of them have a reference trade within 60 seconds to score a minute out.'
+          `Too few of them have a reference trade within 60 seconds to score at ${horizonLabel(HEADLINE_HORIZON)}.`
         )}
       </p>
-
-      <Through venue={report.venue_through} pair={report.pair_through} />
 
       <MarkoutCurve stats={report.overall} />
       {gap && <p className="note curve-note">{gap}</p>}
@@ -280,15 +280,14 @@ function VenueView({ overview }: { overview: Overview }) {
           )}
           n/a: no reference trade in the prior 60 seconds.
         </p>
-        <Through venue={fills.venue_through} pair={fills.pair_through} />
       </section>
     </article>
   )
 }
 
 function PairTable({ report }: { report: VenueReport }) {
-  const delayed = report.venue_through !== null
-  const anySlow = report.pairs.some((p) => p.pair_delay)
+  // The top of the page already gives both cutoffs. Repeat them here only when the listed pairs differ.
+  const delayed = new Set(report.pairs.map((p) => p.through)).size > 1
   return (
     <section className="block">
       <h3>By pair</h3>
@@ -326,7 +325,7 @@ function PairTable({ report }: { report: VenueReport }) {
                   {p.stats.map((s) => (
                     <StatCell key={s.horizon_s} s={s} />
                   ))}
-                  <td className="source" title={p.source.replace('binance:', 'Binance ')}>
+                  <td className="source" title={refTitle(p.source)}>
                     {refSymbol(p.source)}
                   </td>
                   {delayed && (
@@ -356,12 +355,11 @@ function PairTable({ report }: { report: VenueReport }) {
           No reference price: {report.unpriced.map((p) => `${p.pair} (${count(p.fills)} fills)`).join(', ')}.
         </p>
       )}
-      {delayed && report.venue_through !== null && (
+      {delayed && report.venue_through !== null && report.pair_through !== null && (
         <p className="note through">
-          Pairs traded by {VENUE_DELAY_MAKERS} or more makers run through {throughTime(report.venue_through)} UTC.
-          {anySlow &&
-            report.pair_through !== null &&
-            ` Pairs traded by ${MIN_PAIR_MAKERS} makers run through ${throughTime(report.pair_through)} UTC, so they lag the rest of the page.`}
+          Pairs traded by {VENUE_DELAY_MAKERS} or more makers run through {throughTime(report.venue_through)} UTC. Pairs
+          traded by {MIN_PAIR_MAKERS} makers run through {throughTime(report.pair_through)} UTC, so they lag the rest of
+          the page.
         </p>
       )}
     </section>
@@ -381,9 +379,6 @@ function HiddenSection({ report }: { report: VenueReport }) {
         headline curve and the fill size figures, which pool all makers.
       </p>
       <p className="note">Pairs: {pairs}.</p>
-      {report.pair_through !== null && (
-        <p className="note through">Fill counts through {throughTime(report.pair_through)} UTC.</p>
-      )}
     </section>
   )
 }
@@ -405,7 +400,8 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
       <p>
         Every figure pools all makers; none is shown for a single maker. Markout = side × (reference at t + Δ − fill
         price) / fill price, in bps, where side is +1 when the maker bought. Reference: last Binance trade each second,
-        in USDC (USDT markets converted with USDCUSDT), at most 60s old. Averages are notional weighted unless marked as
+        in USDC (USDT markets converted with USDCUSDT), at most 60s old. USDT, USD1, PYUSD, USDE and USDG against USDC
+        use a fixed 1.0 peg reference (peg ref); EURC uses Binance EURUSDT converted the same way. Averages are notional weighted unless marked as
         per fill; numbers from fewer than {MIN_FILLS} fills are grey and kept out of the headline.
       </p>
       <p>
@@ -448,10 +444,17 @@ function Byline() {
   )
 }
 
-// "binance:WIFUSDT/USDCUSDT" -> "WIFUSDT". The USDT to USDC conversion is
-// explained in the footer and the full source is in the cell's tooltip.
+// "binance:WIFUSDT/USDCUSDT" -> "WIFUSDT"; "peg:1.0" -> "peg ref". The USDT to USDC
+// conversion and the peg are explained in the footer and the full source is in the cell's tooltip.
 function refSymbol(source: string | null | undefined) {
-  return source ? source.replace('binance:', '').split('/')[0] : ''
+  if (!source) return ''
+  if (source.startsWith('peg:')) return 'peg ref'
+  return source.replace('binance:', '').split('/')[0]
+}
+
+function refTitle(source: string): string {
+  if (source.startsWith('peg:')) return 'Fixed 1.0 USDC peg reference'
+  return source.replace('binance:', 'Binance ')
 }
 
 /** One markout cell; muted when it rests on too few fills to mean much. */
@@ -469,44 +472,52 @@ function StatCell({ s }: { s: HorizonStat }) {
 
 /** Adverse selection: markouts split by fill size, across all makers. */
 function SizeTable({ report }: { report: VenueReport }) {
-  const rows = report.by_size.filter((b) => b.fills > 0)
-  if (rows.length === 0) return null
+  // The indexer already drops buckets under MIN_FILLS fills and counts them.
+  const rows = report.by_size
+  const hidden = report.size_buckets_hidden
+  if (rows.length === 0 && hidden === 0) return null
   return (
     <section className="block">
       <h3>Adverse selection by fill size</h3>
-      <div className="scroll">
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Fill size</th>
-              <th scope="col" className="num">Fills</th>
-              <th scope="col" className="num">Notional</th>
-              {report.horizons.map((h) => (
-                <th scope="col" className="num" key={h}>
-                  {horizonLabel(h)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((b) => (
-              <tr key={b.label}>
-                <th scope="row">{b.label}</th>
-                <td className="num">{count(b.fills)}</td>
-                <td className="num">{usd(b.notional)}</td>
-                {b.stats.map((s) => (
-                  <StatCell key={s.horizon_s} s={s} />
+      {rows.length > 0 && (
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Fill size</th>
+                <th scope="col" className="num">Fills</th>
+                <th scope="col" className="num">Notional</th>
+                {report.horizons.map((h) => (
+                  <th scope="col" className="num" key={h}>
+                    {horizonLabel(h)}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {rows.map((b) => (
+                <tr key={b.label}>
+                  <th scope="row">{b.label}</th>
+                  <td className="num">{count(b.fills)}</td>
+                  <td className="num">{usd(b.notional)}</td>
+                  {b.stats.map((s) => (
+                    <StatCell key={s.horizon_s} s={s} />
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {hidden > 0 && (
+        <p className="note">
+          {hidden} {hidden === 1 ? 'bucket' : 'buckets'} hidden, under {MIN_FILLS} fills.
+        </p>
+      )}
       <p className="note">
         All makers, notional weighted, priced pairs only. Larger fills that give back more after the fill point to
-        better informed takers. Grey: fewer than {MIN_FILLS} fills.
+        better informed takers. Grey: fewer than {MIN_FILLS} fills at that horizon.
       </p>
-      <Through venue={report.venue_through} pair={report.pair_through} />
     </section>
   )
 }
@@ -544,7 +555,6 @@ function SnapshotBar({
           {VENUE_DELAY_MAKERS} makers run {meta.pair_delay_hours} hours behind.{' '}
           {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}. Snapshot built{' '}
           {timeAgo(meta.generated_at_unix)}, refreshed every 30 minutes.
-          {meta.collecting_since !== null && ` Collecting since ${shortDate(meta.collecting_since)}.`}
         </p>
         {sentence && (
           <p className="partial">

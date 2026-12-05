@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::guard::{slow_pairs, thin_pairs, GuardFill};
+use crate::guard::{may_name, slow_pairs, thin_pairs, GuardFill, MIN_FILLS};
 use crate::markouts::{aggregate, combine, markout_bps, size_bucket, Fill, HorizonStat, DEFAULT_HORIZONS, DEFAULT_MAX_AGE_S, SIZE_BUCKETS};
 use crate::prices::{PriceSource, Reference, Series};
 use crate::store::{FillRow, Store};
@@ -53,6 +53,9 @@ pub struct PairReport {
     pub fills: usize,
     pub notional: f64,
     pub stats: Vec<HorizonStat>,
+    /// Whether the headline may name this pair: at least 3 makers and 30 fills
+    /// (see [`crate::guard::may_name`]).
+    pub nameable: bool,
     /// Unix seconds the row's data runs up to (exclusive): the venue cutoff,
     /// or the pair cutoff for a pair with fewer than 3 makers. `None` without delays.
     pub through: Option<i64>,
@@ -107,8 +110,16 @@ pub struct VenueReport {
     pub hidden: Vec<HiddenPair>,
     /// Notional weighted across every priced fill, all makers combined.
     pub overall: Vec<HorizonStat>,
-    /// The same markouts split by fill size, across every priced fill.
+    /// The same markouts split by fill size, across every priced fill. Only
+    /// buckets with at least [`MIN_FILLS`] fills; the rest are counted in
+    /// `size_buckets_hidden`.
     pub by_size: Vec<SizeReport>,
+    /// Size buckets left out of `by_size` for having 1 to 29 fills.
+    pub size_buckets_hidden: usize,
+    /// Pairs the headline names as losing: nameable (3+ makers, 30+ fills)
+    /// and below zero at every horizon, each horizon resting on 30+ fills.
+    /// Empty when no pair qualifies, and the headline then names no pair.
+    pub underwater: Vec<String>,
     /// Unix seconds the venue wide figures run up to (exclusive). `None` without delays.
     pub venue_through: Option<i64>,
     /// Unix seconds fills on pairs with fewer than 3 makers run up to (exclusive). `None` without delays.
@@ -157,7 +168,9 @@ pub async fn reference_for(store: &Store, pair: &str, start: i64, end: i64) -> R
     for symbol in &symbols {
         series.push(Series::new(store.price_series(symbol, start, end).await?));
     }
-    let reference = if series.len() == 2 {
+    let reference = if source == PriceSource::Peg {
+        Reference::Fixed(1.0)
+    } else if series.len() == 2 {
         let den = series.pop().unwrap();
         Reference::Ratio(series.pop().unwrap(), den)
     } else {
@@ -264,10 +277,12 @@ async fn summarize(
         let stats = aggregate(&fills, horizons, max_age_s, |t| reference.at(t));
         pair_stats.push(stats.clone());
         let pair_delay = delays.is_some() && slow.contains(&label);
+        let makers = rows.iter().map(|f| f.maker_id).collect::<BTreeSet<_>>().len();
         pairs.push(PairReport {
+            nameable: may_name(makers, rows.len()),
             through: delays.map(|d| if pair_delay { d.pair_cutoff } else { d.venue_cutoff }),
             pair_delay,
-            makers: rows.iter().map(|f| f.maker_id).collect::<BTreeSet<_>>().len(),
+            makers,
             fills: rows.len(),
             notional: rows.iter().map(FillRow::notional).sum(),
             pair: label,
@@ -311,7 +326,9 @@ pub async fn venue_report(
     let notional = p.priced.iter().fold(0.0, |a, f| a + f.notional());
     // Score every priced fill: the headline and size buckets pool them all. Only the pair rows skip thin pairs.
     let s = summarize(store, p.priced, horizons, max_age_s, delays, &slow).await?;
-    let pairs = s.pairs.into_iter().filter(|r| !p.thin.contains(&r.pair)).collect();
+    let pairs: Vec<PairReport> = s.pairs.into_iter().filter(|r| !p.thin.contains(&r.pair)).collect();
+    let underwater = underwater(&pairs);
+    let (by_size, size_buckets_hidden) = shown_buckets(s.by_size);
     Ok(VenueReport {
         horizons: horizons.to_vec(),
         max_age_s,
@@ -325,10 +342,29 @@ pub async fn venue_report(
         unpriced: p.unpriced,
         hidden,
         overall: s.overall,
-        by_size: s.by_size,
+        by_size,
+        size_buckets_hidden,
+        underwater,
         venue_through: delays.map(|d| d.venue_cutoff),
         pair_through: delays.map(|d| d.pair_cutoff),
     })
+}
+
+/// Pairs the headline may call underwater: nameable, and below zero at every
+/// horizon with at least [`MIN_FILLS`] fills behind each.
+pub fn underwater(pairs: &[PairReport]) -> Vec<String> {
+    pairs
+        .iter()
+        .filter(|p| p.nameable)
+        .filter(|p| !p.stats.is_empty() && p.stats.iter().all(|s| s.fills >= MIN_FILLS && s.bps.is_some_and(|b| b < 0.0)))
+        .map(|p| p.pair.clone())
+        .collect()
+}
+
+/// Size buckets with at least [`MIN_FILLS`] fills, and how many with 1 to 29 fills were left out.
+pub fn shown_buckets(buckets: Vec<SizeReport>) -> (Vec<SizeReport>, usize) {
+    let hidden = buckets.iter().filter(|b| b.fills > 0 && b.fills < MIN_FILLS).count();
+    (buckets.into_iter().filter(|b| b.fills >= MIN_FILLS).collect(), hidden)
 }
 
 /// Most recent shown fills first, each with markouts at `horizons`.
@@ -401,10 +437,14 @@ pub async fn overview(store: &Store, since: Option<i64>, delays: Option<Delays>)
 /// With delays, fill counts follow the same delays as the overview, so a
 /// count can't be subtracted to see a slow pair's recent fills. The queue
 /// counts (listed, decoded, pending) cover swaps up to the venue cutoff.
+///
+/// `window` is the one date range the page states for collection, decode
+/// coverage and the priced figures: see [`data_window`].
 pub async fn coverage_json(store: &Store, since: Option<i64>, delays: Option<Delays>) -> Result<serde_json::Value> {
     let mut c = store.coverage(since).await?;
     let (rows, _) = apply_delays(store.fills_for(None, None, since).await?, delays);
     c.fills = rows.len() as i64;
+    let window = data_window(&c, rows.first().map(|f| f.block_time), rows.last().map(|f| f.block_time), delays);
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     for f in rows {
         *counts.entry(f.pair).or_default() += 1;
@@ -418,7 +458,31 @@ pub async fn coverage_json(store: &Store, since: Option<i64>, delays: Option<Del
             serde_json::json!({ "pair": pair, "fills": fills, "source": source })
         })
         .collect();
-    Ok(serde_json::json!({ "indexing": c, "pairs": pairs }))
+    Ok(serde_json::json!({ "indexing": c, "pairs": pairs, "window": window }))
+}
+
+/// The window's single date range, unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DataWindow {
+    /// The oldest swap listed in the window. Collection, decode coverage and
+    /// every priced figure start here. Decoded fills come from listed swaps,
+    /// so none is older; the earlier of the two is taken all the same, so the
+    /// stated start can never be later than a published fill.
+    pub start: i64,
+    /// The venue cutoff with delays, else the newest listed swap or fill.
+    pub end: i64,
+}
+
+/// One start date for collection, decode coverage and the priced range.
+/// `None` when nothing is listed or decoded in the window.
+pub fn data_window(c: &crate::store::Coverage, first_fill: Option<i64>, last_fill: Option<i64>, delays: Option<Delays>) -> Option<DataWindow> {
+    let listed_start = c.oldest_us.map(|us| us.div_euclid(1_000_000));
+    let start = [listed_start, first_fill].into_iter().flatten().min()?;
+    let end = match delays {
+        Some(d) => d.venue_cutoff,
+        None => [c.newest_us.map(|us| us.div_euclid(1_000_000)), last_fill].into_iter().flatten().max()?,
+    };
+    Some(DataWindow { start, end })
 }
 
 #[cfg(test)]

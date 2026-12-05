@@ -24,7 +24,7 @@ No page, file or API response carries a maker ID, a maker wallet or per maker Pn
 
 A pair is listed only when at least 2 distinct makers traded it in the visible window (`indexer/src/guard.rs`, with tests). A pair with one maker is listed under "Not enough makers to show" with a fill count and no markouts, and is left out of the pair table and the latest fills. The headline, the curve and the fill size table always pool every priced fill from all makers, including those on held back pairs.
 
-Delays (`VENUE_DELAY_MINUTES` = 60 and `PAIR_DELAY_HOURS` = 24 in `indexer/src/export.rs`): a pair traded by 3 or more makers in the window is published an hour behind. A pair traded by fewer than 3 is published 24 hours behind, and that holds for its fills everywhere: its own row, the pooled headline, curve and size table, the latest fills and the fill counts. With 2 makers, one maker could otherwise subtract its own fills (or subtract the other pairs from the pooled totals) and read the other maker's recent numbers. Each section says what time its data runs through. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
+Delays (`VENUE_DELAY_MINUTES` = 60 and `PAIR_DELAY_HOURS` = 24 in `indexer/src/export.rs`): a pair traded by 3 or more makers in the window is published an hour behind. A pair traded by fewer than 3 is published 24 hours behind, and that holds for its fills everywhere: its own row, the pooled headline, curve and size table, the latest fills and the fill counts. With 2 makers, one maker could otherwise subtract its own fills (or subtract the other pairs from the pooled totals) and read the other maker's recent numbers. The top of the page says once what time the data runs through; By pair repeats it only when its rows differ. The export also scans every file it writes for each maker wallet it knows and fails if one turns up. Transaction links stay, so anyone can look a single fill up on Solscan.
 
 ## Run locally (live mode)
 
@@ -42,10 +42,11 @@ The first run builds the API and the page (a few minutes), then serves both at h
 
 ## What's on the page
 
-* A headline sentence about the venue, written from the data
+* A window line: one date range for collection, decoding and every figure, plus the "Data through" times
+* A headline sentence about the venue, written from the data, at the fill and 5m. It names a pair only when 3 or more makers and 30 or more fills back it
 * Markout curve at 0, 1s, 5s, 30s, 1m and 5m: notional weighted across all makers, with the plain average for comparison
-* Adverse selection by fill size (under $10 to $1k and up); figures resting on fewer than 30 fills are greyed
-* By pair: makers, fills, notional, markouts, Binance reference
+* Adverse selection by fill size (under $10 to $1k and up); buckets with fewer than 30 fills are hidden and counted, and cells resting on fewer than 30 fills are greyed
+* By pair: makers, fills, notional, markouts, Binance reference ("peg ref" for dollar stablecoins)
 * Latest fills: time, pair, side, price, notional, markouts and a Solscan transaction link
 * "Not enough makers to show": pairs and sizes held back, with fill counts only
 * Coverage line: "X% of swaps decoded for <date range>", for the window being shown
@@ -140,7 +141,7 @@ Decisions, data notes and a dated build log are in [`SPEC.md`](SPEC.md). The ori
 
 * Only fills Flint's public API lists are indexed; history beyond about 30 days isn't available there.
 * ORCA trades thinly on Binance, so short horizons skip some fills.
-* Pricing is Binance only, so stablecoin pairs (USDT, PYUSD, USD1, USDG, USDE, EURC), QQQX and tokens without a Binance market (SKR, ME, GRASS, POPCAT) are unpriced. Fills on those pairs are counted but not scored.
+* Dollar stablecoins against USDC (USDT, USD1, PYUSD, USDE, USDG) are scored against a fixed 1.0 peg, not a market price, so a depeg shows up as markout. EURC uses Binance EURUSDT converted with USDCUSDT. QQQX and tokens without a usable Binance market (SKR, ME, GRASS, POPCAT) are unpriced: their fills are counted but not scored.
 * USDC pairs only. Cross pairs such as POPCAT/WSOL are decoded and stored but left out of the reports, since every notional is in USDC.
 * The hosted snapshot is a partial sample until the decode queue clears (each run decodes up to 600 transactions: new swaps first, then the backlog oldest first); the page says what share of the visible window is decoded.
 * Pairs traded by a single maker in the window are not scored on their own; they sit under "Not enough makers to show" but still count in the pooled headline and size figures.

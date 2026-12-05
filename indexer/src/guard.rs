@@ -12,6 +12,11 @@
 //! pair delay, and that applies to its fills everywhere (pooled figures, size
 //! buckets, latest fills, counts), not only its own row. Otherwise subtracting
 //! the other pairs from the pooled totals would recover it on the short delay.
+//!
+//! Headline: a pair is named in the headline (as winning or losing) only when
+//! it has at least [`MIN_MAKERS_TO_NAME`] distinct makers and
+//! [`MIN_FILLS_TO_NAME`] fills in the window. With two makers, naming the pair
+//! tells each of them how the other did.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +28,22 @@ pub const MIN_MAKERS_PER_PAIR: usize = 2;
 /// any figure that includes the pair and be left with the other maker's, so
 /// those fills are published on the long pair delay everywhere.
 pub const MIN_MAKERS_FOR_VENUE_DELAY: usize = 3;
+
+/// Fewest distinct makers a pair needs before the headline may name it.
+pub const MIN_MAKERS_TO_NAME: usize = 3;
+
+/// Fewest fills a pair needs before the headline may name it. Also the
+/// fewest fills a figure needs to be shown at full weight, and the fewest a
+/// fill size bucket needs to be shown at all.
+pub const MIN_FILLS: usize = 30;
+
+/// Fewest fills a pair needs before the headline may name it.
+pub const MIN_FILLS_TO_NAME: usize = MIN_FILLS;
+
+/// Whether the headline may name a pair with this many makers and fills.
+pub fn may_name(makers: usize, fills: usize) -> bool {
+    makers >= MIN_MAKERS_TO_NAME && fills >= MIN_FILLS_TO_NAME
+}
 
 /// The pairs whose fills must wait for the pair delay: fewer than
 /// [`MIN_MAKERS_FOR_VENUE_DELAY`] distinct makers in `fills`.
@@ -110,6 +131,15 @@ mod tests {
             fill(1, "C/USDC"),
         ];
         assert_eq!(slow_pairs(&fills), BTreeSet::from(["B/USDC".to_string(), "C/USDC".to_string()]));
+    }
+
+    #[test]
+    fn the_headline_names_only_pairs_with_three_makers_and_thirty_fills() {
+        assert!(!may_name(2, 63), "a 2 maker pair is never named");
+        assert!(!may_name(2, 10_000));
+        assert!(!may_name(3, 29), "a 3 maker pair under 30 fills is never named");
+        assert!(may_name(3, 30));
+        assert!(may_name(5, 400));
     }
 
     #[test]

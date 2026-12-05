@@ -19,6 +19,8 @@ export type PairReport = {
   fills: number
   notional: number
   stats: HorizonStat[]
+  /** Whether the headline may name this pair: 3+ makers and 30+ fills. */
+  nameable: boolean
   /** Unix seconds this row's data runs up to. Null in the local API (no delay). */
   through: number | null
   /** True when the pair has fewer than 3 makers and runs on the pair delay. */
@@ -59,7 +61,12 @@ export type VenueReport = {
   /** Single maker pairs, held back from the table. Their fills still count in `overall` and `by_size`. */
   hidden: HiddenPair[]
   overall: HorizonStat[]
+  /** Size buckets with 30+ fills only. */
   by_size: SizeReport[]
+  /** Buckets with 1 to 29 fills, left out of `by_size`. */
+  size_buckets_hidden: number
+  /** Pairs the headline names as under water. Only nameable pairs; often empty. */
+  underwater: string[]
   /** Unix seconds the venue wide figures run up to. Null in the local API. */
   venue_through: number | null
   /** Unix seconds fills on pairs with fewer than 3 makers run up to. Null in the local API. */
@@ -103,6 +110,8 @@ export type Coverage = {
     newest_us: number | null
   }
   pairs: { pair: string; fills: number; source: string | null }[]
+  /** The one date range for collection, decode coverage and priced figures. Unix seconds. */
+  window: { start: number; end: number } | null
 }
 
 export type LiveFill = {
@@ -138,7 +147,6 @@ export type Meta = {
   pair_cutoff: number
   venue_delay_minutes: number
   pair_delay_hours: number
-  collecting_since: number | null
   latest_fill: number | null
   default_window: string
   windows: WindowMeta[]

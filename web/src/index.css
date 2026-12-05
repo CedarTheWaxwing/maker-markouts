@@ -155,11 +155,11 @@ a {
  * are in (see App), then fade in together. An animation rather than a
  * transition, so parts added in the same frame as the reveal fade in too.
  */
-.page[data-loading] :is(.headline, .snapshot, main, .coverage) {
+.page[data-loading] :is(.headline, .snapshot, .window-line, main, .coverage) {
   opacity: 0;
 }
 
-.page:not([data-loading]) :is(.headline, .snapshot, main, .coverage) {
+.page:not([data-loading]) :is(.headline, .snapshot, .window-line, main, .coverage) {
   animation: reveal 240ms ease-out;
 }
 
@@ -170,7 +170,7 @@ a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .page:not([data-loading]) :is(.headline, .snapshot, main, .coverage) {
+  .page:not([data-loading]) :is(.headline, .snapshot, .window-line, main, .coverage) {
     animation: none;
   }
 }
@@ -564,6 +564,13 @@ td.thin {
 
 .snapshot p {
   margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+/* The window's dates and the "Data through" times, said once under the snapshot line. */
+.window-line {
+  margin: 8px 0 0;
   font-size: 0.8125rem;
   color: var(--muted);
 }

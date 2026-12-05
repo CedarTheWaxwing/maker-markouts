@@ -1,12 +1,18 @@
 // Plain sentences drawn from the venue wide report, so the headline stays true
 // as the snapshot refreshes. Every claim rests on at least MIN_FILLS fills;
 // when the data is thinner, the sentence is left out rather than hedged.
+// Figures are quoted at the fill and at HEADLINE_HORIZON, the same two the
+// All makers summary uses, so the numbers match. A pair is named only when
+// the indexer lists it in `underwater` (3+ makers and 30+ fills).
+
+/** The later of the two horizons quoted in the headline and the All makers summary. */
+export const HEADLINE_HORIZON = 300
 
 import type { HorizonStat, SizeReport, VenueReport } from './api'
 import { bps, horizonLabel, MIN_FILLS } from './format'
 
 /** Horizon used to compare fill sizes. */
-const SIZE_HORIZON = 30
+const SIZE_HORIZON = HEADLINE_HORIZON
 /** A gap smaller than this (in bps) is not worth a sentence. */
 const MIN_GAP = 2
 
@@ -54,8 +60,8 @@ function overallSentence(r: VenueReport): string | null {
   const start = at(r.overall, 0)
   if (!solid(start)) return null
   const lead = 'Across all makers on Flint, fills'
-  const last = [...r.overall].reverse().find((s) => s.horizon_s > 0 && solid(s)) as Solid | undefined
-  const tail = last ? ` and ${bps(last.bps)} bps at ${horizonLabel(last.horizon_s)}` : ''
+  const later = at(r.overall, HEADLINE_HORIZON)
+  const tail = solid(later) ? ` and ${bps(later.bps)} bps at ${horizonLabel(HEADLINE_HORIZON)}` : ''
   const big = largeFillsClause(r)
   const head =
     start.bps > 0
@@ -79,11 +85,12 @@ function sizeSentence(r: VenueReport): string | null {
     : `${capitalize(sizePhrase(large))} hold up better: ${bps(l)} bps ${when}, against ${bps(s)} for ${sizePhrase(small)}.`
 }
 
-/** Pairs that lose at every horizon, each horizon resting on enough fills. */
+/**
+ * Pairs that lose at every horizon. The indexer picks them (indexer/src/report.rs `underwater`):
+ * only pairs with 3+ makers and 30+ fills, so a 2 maker pair is never named.
+ */
 function pairSentence(r: VenueReport): string | null {
-  const under = r.pairs
-    .filter((p) => p.stats.length > 0 && p.stats.every((s) => solid(s) && s.bps < 0))
-    .map((p) => p.pair.split('/')[0])
+  const under = r.underwater.map((p) => p.split('/')[0])
   if (under.length === 0) return null
   const names = under.length === 1 ? under[0] : `${under.slice(0, -1).join(', ')} and ${under[under.length - 1]}`
   return `${names} ${under.length === 1 ? 'is' : 'are'} underwater at every horizon.`

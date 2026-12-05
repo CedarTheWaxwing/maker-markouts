@@ -4,7 +4,7 @@
 //! Layout under the output folder:
 //!
 //! ```text
-//! meta.json                  generated_at, venue_cutoff, pair_cutoff, delays, collecting_since, windows, pairs
+//! meta.json                  generated_at, venue_cutoff, pair_cutoff, delays, windows, pairs
 //! <window>/overview.json     same as GET /api/overview: { markouts, fills }
 //! <window>/coverage.json     same as GET /api/coverage
 //! ```
@@ -245,8 +245,8 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
     ];
 
     let mut window_meta = Vec::new();
-    // First and last published fill across all history, after the delays.
-    let mut span = (None, None);
+    // Last published fill across all history, after the delays.
+    let mut latest_fill = None;
     let mut pairs: Vec<String> = Vec::new();
     for (key, label, since) in &windows {
         let o = overview(store, *since, Some(d)).await?;
@@ -262,7 +262,7 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
         });
         if since.is_none() {
             let m = &o.markouts;
-            span = (m.first_ts, m.last_ts);
+            latest_fill = m.last_ts;
             // Pairs with a published fill, so a new pair on the pair delay isn't named early.
             pairs.extend(m.pairs.iter().map(|p| p.pair.clone()));
             pairs.extend(m.hidden.iter().map(|p| p.pair.clone()));
@@ -280,8 +280,7 @@ async fn write_all(store: &Store, opts: &ExportOptions, root: &Path) -> Result<E
             "pair_cutoff": d.pair_cutoff,
             "venue_delay_minutes": VENUE_DELAY_MINUTES,
             "pair_delay_hours": PAIR_DELAY_HOURS,
-            "collecting_since": span.0,
-            "latest_fill": span.1,
+            "latest_fill": latest_fill,
             "default_window": rolling_key,
             "windows": window_meta,
             "pairs": pairs,
