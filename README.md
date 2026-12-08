@@ -6,7 +6,7 @@ Where the price went after Flint Spot market maker fills, pooled across every ma
 
 **60 second video:** _link coming_
 
-**Headline:** the page writes it from the current data, for example "Across all makers on Flint, fills keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 5m." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
+**Headline:** the page writes it from the current data, for example "On Flint, makers keep +X bps at the fill and Y bps at 5m; fills over $1k give back Z bps within 5m." Larger fills tend to give the edge back because larger takers tend to know where the price is going. Any claim resting on fewer than 30 fills is left out.
 
 **Data:** the hosted page is a static snapshot refreshed every 30 minutes. Venue wide figures run about an hour behind; fills on pairs traded by fewer than 3 makers run 24 hours behind, in every figure. It shows the last 14 days by default; an "All history" toggle appears once more than 14 days have been collected. Only swaps inside the 14 day window are decoded, so the backlog drops anything older.
 

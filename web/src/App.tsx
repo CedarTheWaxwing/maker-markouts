@@ -15,12 +15,12 @@ const MIN_PAIR_MAKERS = 2
 const VENUE_DELAY_MAKERS = 3
 
 /**
- * "Data through Dec 4, 14:37 UTC; pairs traded by fewer than 3 makers through Dec 3, 15:37 UTC."
+ * "Data through Dec 4, 14:37 UTC (Dec 3, 15:37 for smaller pairs)."
  * Null in the local API, which has no delay. Shown once, at the top of the page.
  */
 function throughLine(venue: number | null, pair: number | null): string | null {
   if (venue === null) return null
-  const tail = pair !== null ? `; pairs traded by fewer than ${VENUE_DELAY_MAKERS} makers through ${throughTime(pair)} UTC` : ''
+  const tail = pair !== null ? ` (${throughTime(pair)} for smaller pairs)` : ''
   return `Data through ${throughTime(venue)} UTC${tail}.`
 }
 
@@ -34,9 +34,10 @@ function WindowLine({ coverage, overview }: { coverage: Coverage | null; overvie
   const fresh = freshness(coverage?.newest_decoded ?? null, coverage?.decoding_behind ?? false)
   if (!w && !through && !fresh.line) return null
   const parts = [
-    w && `Window: ${dateRange(w.start, w.end)} (UTC). Collection, decoding and every figure below start on the same date.`,
+    w && `${dateRange(w.start, w.end)} (UTC).`,
     through,
-    fresh.line,
+    // The newest decoded fill only says something new when decoding has fallen behind the cutoff.
+    fresh.note && fresh.line,
   ].filter(Boolean)
   return (
     <>
@@ -284,11 +285,10 @@ function VenueView({ overview }: { overview: Overview }) {
         <p className="note">
           Side is from the maker's view. {fills.left_out > 0 && (
             <>
-              {count(fills.left_out)} fills on stablecoin pairs, pairs with no reference price, or pairs traded by a
-              single maker are left out.{' '}
+              {count(fills.left_out)} fills on stablecoin, unpriced or single maker pairs left out.{' '}
             </>
           )}
-          n/a: no reference trade in the prior 60 seconds.
+          n/a: no reference trade in the prior 60s.
         </p>
       </section>
     </article>
@@ -342,7 +342,7 @@ function PairTable({ report }: { report: VenueReport }) {
                     <td
                       className="time"
                       title={
-                        p.pair_delay ? `Traded by fewer than ${VENUE_DELAY_MAKERS} makers, so this row lags the rest of the page` : undefined
+                        p.pair_delay ? `Fewer than ${VENUE_DELAY_MAKERS} makers, so this row runs on the longer delay` : undefined
                       }
                     >
                       {p.through === null ? '' : throughTime(p.through)}
@@ -356,8 +356,8 @@ function PairTable({ report }: { report: VenueReport }) {
       ) : (
         <p className="empty">
           {report.hidden.length > 0
-            ? `No pair was traded by at least ${MIN_PAIR_MAKERS} makers in this window, so none is listed. The figures above still cover all ${count(report.priced_fills)} priced fills.`
-            : 'No fills in this window are on a pair with a reference price, so there are no pairs to list.'}
+            ? `No pair had ${MIN_PAIR_MAKERS} or more makers in this window. The figures above still cover all ${count(report.priced_fills)} priced fills.`
+            : 'No fills in this window are on a pair with a reference price.'}
         </p>
       )}
       {report.unpriced.length > 0 && (
@@ -367,9 +367,8 @@ function PairTable({ report }: { report: VenueReport }) {
       )}
       {delayed && report.venue_through !== null && report.pair_through !== null && (
         <p className="note through">
-          Pairs traded by {VENUE_DELAY_MAKERS} or more makers run through {throughTime(report.venue_through)} UTC. Pairs
-          traded by {MIN_PAIR_MAKERS} makers run through {throughTime(report.pair_through)} UTC, so they lag the rest of
-          the page.
+          Pairs with {VENUE_DELAY_MAKERS}+ makers run through {throughTime(report.venue_through)} UTC; {MIN_PAIR_MAKERS} maker
+          pairs through {throughTime(report.pair_through)} UTC.
         </p>
       )}
     </section>
@@ -384,11 +383,9 @@ function HiddenSection({ report }: { report: VenueReport }) {
     <section className="block">
       <h3>Not enough makers to show</h3>
       <p className="note">
-        A pair is listed only when at least {MIN_PAIR_MAKERS} makers traded it in this window. These were traded by one
-        maker each, so they are counted here but not scored on their own. Fills on the priced ones are still included
-        in the headline curve and the fill size figures, which pool all makers.
+        One maker each, so not scored on their own: {pairs}. Fills on the priced ones still count toward the curve and
+        the fill size table.
       </p>
-      <p className="note">Pairs: {pairs}.</p>
     </section>
   )
 }
@@ -403,22 +400,19 @@ function CoverageLine({ coverage }: { coverage: Coverage | null }) {
     <footer className="coverage">
       <p>
         {sentence && `${sentence} `}
-        {count(total)} maker fills decoded, {count(priced)} on priced pairs
+        {count(total)} fills decoded, {count(priced)} on priced pairs
         {c.pending > 0 && `; ${count(c.pending)} swaps still queued`}
         {c.missing > 0 && `; ${count(c.missing)} unavailable from RPC`}.
       </p>
       <p>
-        Every figure pools all makers; none is shown for a single maker. Markout = side × (reference at t + Δ − fill
-        price) / fill price, in bps, where side is +1 when the maker bought. Reference: last Binance trade each second,
-        in USDC (USDT markets converted with USDCUSDT), at most 60s old. USDT/USDC uses 1 / USDCUSDT; EURC uses
-        Binance EURUSDT converted the same way. USD1, PYUSD, USDE and USDG have no time varying reference, so they get
-        a spread to $1 and no markouts. Averages are notional weighted unless marked as per fill; numbers from fewer
-        than {MIN_FILLS} fills are grey and kept out of the headline.
+        Markout = side × (reference at t + Δ − fill price) / fill price, in bps; side is +1 when the maker bought.
+        Reference: last Binance trade each second, at most 60s old, in USDC (USDT markets converted with USDCUSDT;
+        USDT/USDC uses 1 / USDCUSDT, EURC uses EURUSDT). Averages are notional weighted unless marked per fill.
+        Figures from fewer than {MIN_FILLS} fills are grey and kept out of the headline. Every figure pools all makers.
       </p>
       <p>
-        Fills are decoded from Flint's on chain match events, so amounts are what the makers actually received and gave
-        up. USDC pairs only. A pair is listed on its own only when at least {MIN_PAIR_MAKERS} makers traded it in the
-        window.
+        Fills are decoded from Flint's on chain match events, so amounts are what makers actually received and gave up.
+        USDC pairs only. A pair is listed only when {MIN_PAIR_MAKERS}+ makers traded it.
       </p>
       <p>Public Solana data, not affiliated with Flint.</p>
     </footer>
@@ -515,14 +509,13 @@ function StablecoinSection({ report }: { report: VenueReport }) {
         </table>
       </div>
       <p className="note">
-        Average fill price against $1.00, notional weighted, in bps. This is a spread to $1, not a markout: these pairs
-        have no time varying reference, so nothing here says what happened after the fill. They are left out of the
-        headline, the curve, the summary and the fill size table.
+        Notional weighted average fill price against $1.00. A spread, not a markout: with no time varying reference,
+        nothing here says what happened after the fill, so these pairs are left out of every other figure.
       </p>
       {delayed && report.venue_through !== null && report.pair_through !== null && (
         <p className="note through">
-          Pairs traded by {VENUE_DELAY_MAKERS} or more makers run through {throughTime(report.venue_through)} UTC. Pairs
-          traded by {MIN_PAIR_MAKERS} makers run through {throughTime(report.pair_through)} UTC.
+          Pairs with {VENUE_DELAY_MAKERS}+ makers run through {throughTime(report.venue_through)} UTC; {MIN_PAIR_MAKERS} maker
+          pairs through {throughTime(report.pair_through)} UTC.
         </p>
       )}
     </section>
@@ -622,15 +615,13 @@ function SnapshotBar({
     <div className="snapshot">
       <div>
         <p>
-          Venue wide figures run {delayPhrase(meta.venue_delay_minutes)} behind. Pairs traded by fewer than{' '}
-          {VENUE_DELAY_MAKERS} makers run {meta.pair_delay_hours} hours behind.{' '}
-          {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}. Snapshot built{' '}
-          {timeAgo(meta.generated_at_unix)}, refreshed every 30 minutes.
+          {count(w.fills)} fills{distinct && `, ${w.label.toLowerCase()}`}. Updated {timeAgo(meta.generated_at_unix)},
+          every 30 minutes. Published with a delay of {delayPhrase(meta.venue_delay_minutes)}, or{' '}
+          {meta.pair_delay_hours} hours for pairs with fewer than {VENUE_DELAY_MAKERS} makers.
         </p>
         {sentence && (
           <p className="partial">
-            Partial sample. {sentence} New swaps are decoded first on each run; the rest of the window fills in
-            oldest first.
+            Partial sample: {sentence}
           </p>
         )}
       </div>

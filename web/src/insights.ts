@@ -59,14 +59,14 @@ function largeFillsClause(r: VenueReport): string | null {
 function overallSentence(r: VenueReport): string | null {
   const start = at(r.overall, 0)
   if (!solid(start)) return null
-  const lead = 'Across all makers on Flint, fills'
+  const lead = 'On Flint, makers'
   const later = at(r.overall, HEADLINE_HORIZON)
   const tail = solid(later) ? ` and ${bps(later.bps)} bps at ${horizonLabel(HEADLINE_HORIZON)}` : ''
   const big = largeFillsClause(r)
   const head =
     start.bps > 0
       ? `${lead} keep ${bps(start.bps)} bps at the fill${tail}`
-      : `${lead} start ${bps(start.bps)} bps against the maker at the fill${tail}`
+      : `${lead} start ${bps(start.bps)} bps down at the fill${tail}`
   return `${head}${big ? `; ${big}` : ''}.`
 }
 
@@ -124,10 +124,10 @@ export function curveGap(r: VenueReport): string | null {
   const when = horizonLabel(HEADLINE_HORIZON)
   const verdict = r.size_story?.verdict
   if (verdict === 'larger_worse' && m > w)
-    return `At ${when} the average fill is at ${bps(m)} bps but the notional weighted line is at ${bps(w)}: small fills keep their edge and larger fills give it back, which fits larger takers being better informed.`
+    return `At ${when}: ${bps(m)} bps per fill, ${bps(w)} notional weighted. Larger fills give the edge back, which fits better informed larger takers.`
   if (verdict === 'larger_better' && w > m)
-    return `At ${when} the notional weighted line (${bps(w)} bps) sits above the average fill (${bps(m)}): larger fills did better than small ones here.`
-  return `At ${when} the average fill is at ${bps(m)} bps and the notional weighted line at ${bps(w)} bps.`
+    return `At ${when}: ${bps(w)} bps notional weighted, ${bps(m)} per fill. Larger fills did better here.`
+  return `At ${when}: ${bps(m)} bps per fill, ${bps(w)} notional weighted.`
 }
 
 /**
@@ -139,8 +139,8 @@ export function sizeCaption(r: VenueReport): string {
   const base = 'All makers, notional weighted, priced pairs only.'
   const story = r.size_story
   if (story?.verdict === 'larger_worse')
-    return `${base} Larger fills give back more here: ${sizePhrase(story.largest)} are at ${bps(story.largest_bps)} bps at ${horizonLabel(SIZE_HORIZON)}, against ${bps(story.smallest_bps)} for ${sizePhrase(story.smallest)}, which points to better informed takers.`
-  return `${base} Each row pools the fills in that size range.`
+    return `${base} Larger fills give back more here: ${sizePhrase(story.largest)} are at ${bps(story.largest_bps)} bps at ${horizonLabel(SIZE_HORIZON)}, against ${bps(story.smallest_bps)} for ${sizePhrase(story.smallest)}.`
+  return base
 }
 
 /**
